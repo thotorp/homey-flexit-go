@@ -4801,6 +4801,11 @@ export class UnitRegistry {
     ) {
       const wantsFireplace = targetMode === 'fireplace';
       const recheckRapid = targetMode !== 'high' && this.isTemporaryRapidActive(unit);
+      // The fresh read below can fail. Leaving fireplace then falls back to the last polled state, so
+      // a stop or mode change does not report success while the unit is still in fireplace mode.
+      const polledActive = this.readTemporaryVentilationActive(
+        unit.probeValues, FIREPLACE_ACTIVE_KEY, OPERATION_MODE_VALUES.FIREPLACE,
+      );
       let state = await this.readSettledTemporaryVentilationPoints(unit, recheckRapid);
       let trigger = state.values.get(FIREPLACE_TRIGGER_KEY);
       let active = this.readTemporaryVentilationActive(
@@ -4830,7 +4835,7 @@ export class UnitRegistry {
       if (wantsFireplace) {
         if (active === true) return { applyMode: false, rapidActive: false };
         if (active !== false || !canToggle) throw new Error('Could not confirm fireplace state. Try again.');
-      } else if (active === true && canToggle) {
+      } else if ((active ?? polledActive) === true && canToggle) {
         await writeTrigger(TRIGGER_VALUE);
       }
 
@@ -4839,7 +4844,9 @@ export class UnitRegistry {
         this.log(`[UnitRegistry] Could not confirm temporary High cancellation for ${unit.unitId}.`);
       }
 
-      return { applyMode: true, rapidActive: state.rapidActive === true };
+      // Same for temporary High when stopping: recheckRapid means the last poll reported it active.
+      const rapidActive = state.rapidActive ?? (targetMode === STOP_WRITE_TAG && recheckRapid);
+      return { applyMode: true, rapidActive };
     }
 
     private async exitLocalTemporaryModes(

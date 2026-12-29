@@ -2024,6 +2024,23 @@ describe('UnitRegistry', () => {
     }
   });
 
+  it.each([
+    { mode: 'fireplace', polled: [[5, 400, 1], [19, 361, 6]], trigger: 360 },
+    { mode: 'temporary High', polled: [[5, 15, 1], [19, 361, 7]], trigger: 357 },
+  ])('leaves polled $mode before stopping when the fresh state read fails', async ({ polled, trigger }) => {
+    registry.register('test_unit', makeMockDevice());
+    const unit = (registry as any).units.get('test_unit');
+    for (const [type, instance, value] of polled) unit.probeValues.set(probeKey(type, instance), value);
+    mockClient.readPropertyMultiple.resetBehavior();
+    mockClient.readPropertyMultiple.callsFake((_ip: string, _request: any[], cb: any) => cb(new Error('ERR_TIMEOUT')));
+
+    await registry.stopVentilation('test_unit');
+
+    const writes = mockClient.writeProperty.getCalls().map((call: any) => call.args[1].instance);
+    expect(writes).to.include(trigger);
+    expect(writes.indexOf(trigger)).to.be.lessThan(writes.lastIndexOf(42));
+  });
+
   it('publishes active alarms as a capability and a readable label', () => {
     const mockDevice = makeMockDevice();
     registry.register('test_unit', mockDevice);
