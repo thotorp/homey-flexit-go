@@ -30,6 +30,7 @@ import type {
 } from './unitReadings';
 import { getBacnetClient, BacnetEnums, setBacnetLogger } from './bacnetClient';
 import { discoverFlexitUnits } from './flexitDiscovery';
+import { FanProfileError } from './FanProfileError';
 import {
   FlexitCloudClient,
   bacnetObjectToCloudPath,
@@ -69,6 +70,8 @@ const OBJECT_TYPE = BacnetEnums.ObjectType;
 const DEFAULT_FIREPLACE_VENTILATION_MINUTES = 10;
 const DEFAULT_WRITE_PRIORITY = 13;
 const FLEXIT_GO_WRITE_PRIORITY = 16;
+const FAN_PROFILE_RANGE_MIN_PROPERTY = 5036;
+const FAN_PROFILE_RANGE_MAX_PROPERTY = 5037;
 export const MIN_TARGET_TEMPERATURE_C = 10;
 export const MAX_TARGET_TEMPERATURE_C = 30;
 const TARGET_TEMPERATURE_STEP_C = 0.5;
@@ -93,6 +96,7 @@ export const MIN_FREE_COOLING_MIN_ON_TIME_SECONDS = 0;
 export const MAX_FREE_COOLING_MIN_ON_TIME_SECONDS = 18_000;
 export const FREE_COOLING_DT_START_SETTING = 'free_cooling_dt_start_k';
 export const FREE_COOLING_DT_STOP_SETTING = 'free_cooling_dt_stop_k';
+export const FREE_COOLING_START_MARGIN_SETTING = 'free_cooling_start_margin_k';
 export const MIN_FREE_COOLING_DT_K = 0;
 export const MAX_FREE_COOLING_DT_K = 10;
 const FREE_COOLING_DT_STEP_K = 0.5;
@@ -108,33 +112,19 @@ export const FILTER_CHANGE_INTERVAL_HOURS_LEGACY_SETTING = 'filter_change_interv
 export const FAN_PROFILE_MODES = ['home', 'away', 'high', 'fireplace', 'cooker'] as const;
 export type FanProfileMode = (typeof FAN_PROFILE_MODES)[number];
 export type FanProfileFan = 'supply' | 'exhaust';
+export interface FanProfileUpdate {
+  mode: FanProfileMode;
+  supply: number;
+  exhaust: number;
+}
+// Sequence linked profiles without imposing additional value restrictions.
+const FAN_PROFILE_SAVE_ORDER: readonly FanProfileMode[] = ['away', 'home', 'high', 'fireplace', 'cooker'];
 const CURRENT_FAN_SETPOINT_CAPABILITIES: Record<FanProfileFan, string> = {
   supply: 'measure_fan_setpoint_percent',
   exhaust: 'measure_fan_setpoint_percent.extract',
 };
-// Observed Flexit GO range hints (AV 1835..1844 proprietary 5036/5037, also probed as LOW/HIGH_LIMIT).
-export const FAN_PROFILE_PERCENT_RANGES: Record<FanProfileMode, Record<FanProfileFan, { min: number; max: number }>> = {
-  high: {
-    supply: { min: 80, max: 100 },
-    exhaust: { min: 79, max: 100 },
-  },
-  home: {
-    supply: { min: 56, max: 100 },
-    exhaust: { min: 55, max: 99 },
-  },
-  away: {
-    supply: { min: 30, max: 80 },
-    exhaust: { min: 30, max: 79 },
-  },
-  fireplace: {
-    supply: { min: 30, max: 100 },
-    exhaust: { min: 30, max: 100 },
-  },
-  cooker: {
-    supply: { min: 30, max: 100 },
-    exhaust: { min: 30, max: 100 },
-  },
-};
+// Homey settings use static bounds. Configuration-specific Flexit GO range hints
+// must not become universal limits for every unit or mode.
 export const MIN_FAN_PROFILE_PERCENT = 30;
 export const MAX_FAN_PROFILE_PERCENT = 100;
 export const FAN_PROFILE_SETTING_KEYS: Record<FanProfileMode, Record<FanProfileFan, string>> = {
@@ -224,6 +214,8 @@ const MAX_CLOUD_CONSECUTIVE_FAILURES = 3;
 const DEFAULT_WRITE_TIMEOUT_MS = 5_000;
 const CLOUD_VERIFY_RETRY_DELAY_MS = 750;
 const CLOUD_VERIFY_MAX_ATTEMPTS = 3;
+const FIREPLACE_TRIGGER_RECHECK_INTERVAL_MS = 750;
+const FIREPLACE_TRIGGER_RECHECKS = 3;
 const EXTRACT_AIR_TEMPERATURE_PRIMARY_INSTANCE = 59;
 const EXTRACT_AIR_TEMPERATURE_ALT_INSTANCE = 95;
 
@@ -245,6 +237,7 @@ const OPERATION_MODE_VALUES = {
 };
 
 const TRIGGER_VALUE = 2;
+const FIREPLACE_TRIGGER_IDLE = 1;
 const STOP_WRITE_TAG = 'stop';
 const HEATING_COIL_OFF = 0;
 const HEATING_COIL_ON = 1;
@@ -266,6 +259,7 @@ const BACNET_OBJECTS = {
   freeCoolingMinOnTime: { type: OBJECT_TYPE.POSITIVE_INTEGER_VALUE, instance: 296 },
   freeCoolingDtStart: { type: OBJECT_TYPE.ANALOG_VALUE, instance: 1936 },
   freeCoolingDtStop: { type: OBJECT_TYPE.ANALOG_VALUE, instance: 1937 },
+  freeCoolingStartMargin: { type: OBJECT_TYPE.ANALOG_VALUE, instance: 1933 },
   deicingRotorActive: { type: OBJECT_TYPE.BINARY_VALUE, instance: 404 },
   deicingFanActive: { type: OBJECT_TYPE.BINARY_VALUE, instance: 405 },
   deicingEnabled: { type: OBJECT_TYPE.BINARY_VALUE, instance: 406 },
@@ -282,6 +276,7 @@ const BACNET_OBJECTS = {
   rapidVentilationTrigger: { type: OBJECT_TYPE.MULTI_STATE_VALUE, instance: 357 },
   rapidVentilationRuntime: { type: OBJECT_TYPE.POSITIVE_INTEGER_VALUE, instance: 293 },
   rapidVentilationRemaining: { type: OBJECT_TYPE.ANALOG_VALUE, instance: 2031 },
+  rapidVentilationState: { type: OBJECT_TYPE.BINARY_VALUE, instance: 15 },
   fireplaceVentilationTrigger: { type: OBJECT_TYPE.MULTI_STATE_VALUE, instance: 360 },
   fireplaceVentilationRuntime: { type: OBJECT_TYPE.POSITIVE_INTEGER_VALUE, instance: 270 },
   fireplaceVentilationRemaining: { type: OBJECT_TYPE.ANALOG_VALUE, instance: 2038 },
@@ -330,11 +325,24 @@ const HEATING_COIL_ENABLE_KEY = objectKey(
   BACNET_OBJECTS.heatingCoilEnable.type,
   BACNET_OBJECTS.heatingCoilEnable.instance,
 );
-const RAPID_ACTIVE_KEY = objectKey(OBJECT_TYPE.BINARY_VALUE, 15);
+const RAPID_ACTIVE_KEY = objectKey(
+  BACNET_OBJECTS.rapidVentilationState.type,
+  BACNET_OBJECTS.rapidVentilationState.instance,
+);
 const FIREPLACE_ACTIVE_KEY = objectKey(
   BACNET_OBJECTS.fireplaceState.type,
   BACNET_OBJECTS.fireplaceState.instance,
 );
+const FIREPLACE_TRIGGER_KEY = objectKey(
+  BACNET_OBJECTS.fireplaceVentilationTrigger.type,
+  BACNET_OBJECTS.fireplaceVentilationTrigger.instance,
+);
+const TEMPORARY_VENTILATION_POINTS = [
+  BACNET_OBJECTS.fireplaceVentilationTrigger,
+  BACNET_OBJECTS.fireplaceState,
+  BACNET_OBJECTS.operationMode,
+  BACNET_OBJECTS.rapidVentilationState,
+];
 const COOKER_HOOD_KEY = objectKey(
   BACNET_OBJECTS.cookerHood.type,
   BACNET_OBJECTS.cookerHood.instance,
@@ -467,6 +475,16 @@ const FREE_COOLING_DT_POINTS: Record<'start' | 'stop', AnalogSettingPoint> = {
     writeGroup: FREE_COOLING_WRITE_GROUP,
   },
 };
+// AV 1933 "Free cooling, d B3-setpoint start": free cooling only starts once the extract air is
+// this much above the extract air setpoint. Flexit GO does not show it, so a setpoint of 23 with
+// the factory margin of 2 K in practice means 25.
+const FREE_COOLING_START_MARGIN_POINT: AnalogSettingPoint = {
+  objectId: BACNET_OBJECTS.freeCoolingStartMargin,
+  settingKey: FREE_COOLING_START_MARGIN_SETTING,
+  normalize: normalizeFreeCoolingDt,
+  label: 'free cooling start margin',
+  writeGroup: FREE_COOLING_WRITE_GROUP,
+};
 const DEICING_PERCENT_POINTS: Record<'rotorSpeed' | 'supplyFan' | 'exhaustFan', AnalogSettingPoint> = {
   rotorSpeed: {
     objectId: BACNET_OBJECTS.deicingRotorSpeed,
@@ -552,6 +570,7 @@ const READ_ONLY_LABEL_POINTS: ReadonlyArray<ReadOnlyLabelPoint> = [
 // Polled under their setting key, so the settings sync can read them straight from poll data.
 const POLLED_SETTING_POINTS = [
   ...Object.values(FREE_COOLING_DT_POINTS),
+  FREE_COOLING_START_MARGIN_POINT,
   ...Object.values(DEICING_PERCENT_POINTS),
   ...READ_ONLY_LABEL_POINTS,
   ...UNIT_NUMERIC_SETTING_POINTS,
@@ -566,6 +585,7 @@ const ALARM_CODE_OBJECTS = {
   b: { type: OBJECT_TYPE.ANALOG_VALUE, instance: 1846 }, // Present B-alarm code
 };
 const SLOW_POLL_OBJECTS = [
+  FREE_COOLING_START_MARGIN_POINT.objectId,
   ...READ_ONLY_LABEL_POINTS.map((point) => point.objectId),
   ...UNIT_NUMERIC_SETTING_POINTS.map((point) => point.objectId),
   ...UNIT_ALARMS.map((alarm) => alarmObjectId(alarm.instance)),
@@ -841,8 +861,11 @@ export function isFanProfileMode(value: unknown): value is FanProfileMode {
   return typeof value === 'string' && (FAN_PROFILE_MODES as readonly string[]).includes(value);
 }
 
-export function fanProfilePercentRange(mode: FanProfileMode, fan: FanProfileFan): { min: number; max: number } {
-  return FAN_PROFILE_PERCENT_RANGES[mode][fan];
+function readFanProfilePercent(value: unknown, mode: FanProfileMode, fan: FanProfileFan): number {
+  if (typeof value !== 'number' || !Number.isFinite(value)) {
+    throw new FanProfileError(`Cannot read the ${FAN_MODE_LABELS[mode]} ${fan} setting. Try again.`);
+  }
+  return value;
 }
 
 export function normalizeFanProfilePercent(
@@ -856,11 +879,10 @@ export function normalizeFanProfilePercent(
   }
 
   const rounded = Math.round(numeric);
-  const range = fanProfilePercentRange(mode, fan);
-  if (rounded < range.min || rounded > range.max) {
+  if (rounded < MIN_FAN_PROFILE_PERCENT || rounded > MAX_FAN_PROFILE_PERCENT) {
     throw new Error(
-      `${mode} ${fan} fan profile must be between ${range.min}`
-      + ` and ${range.max} percent`,
+      `${mode} ${fan} fan profile must be between ${MIN_FAN_PROFILE_PERCENT}`
+      + ` and ${MAX_FAN_PROFILE_PERCENT} percent`,
     );
   }
 
@@ -1019,13 +1041,6 @@ interface WriteUpdate {
   priority?: number | null;
 }
 
-interface TemporaryModeState {
-  temporaryRapidActive: boolean;
-  fireplaceAlreadyActive: boolean;
-  cookerAlreadyActive: boolean;
-  fireplaceRuntime: number;
-}
-
 interface FanModeWriteContext {
   unit: UnitState;
   mode: string;
@@ -1174,7 +1189,7 @@ function buildPollRequest() {
     presentValueRequest(BACNET_OBJECTS.rapidVentilationRuntime),
     presentValueRequest(BACNET_OBJECTS.fireplaceVentilationTrigger),
     presentValueRequest(BACNET_OBJECTS.fireplaceVentilationRuntime),
-    presentValueRequest({ type: OBJECT_TYPE.BINARY_VALUE, instance: 15 }), // Rapid ventilation active
+    presentValueRequest(BACNET_OBJECTS.rapidVentilationState),
     presentValueRequest(BACNET_OBJECTS.fireplaceState),
     presentValueRequest(BACNET_OBJECTS.rapidVentilationRemaining),
     presentValueRequest(BACNET_OBJECTS.fireplaceVentilationRemaining),
@@ -2357,6 +2372,10 @@ export class UnitRegistry {
       await this.setAnalogSetting(unitId, FREE_COOLING_DT_POINTS.stop, value);
     }
 
+    async setFreeCoolingStartMargin(unitId: string, value: number) {
+      await this.setAnalogSetting(unitId, FREE_COOLING_START_MARGIN_POINT, value);
+    }
+
     async setDeicingEnabled(unitId: string, enabled: boolean) {
       const unit = this.units.get(unitId);
       if (!unit) throw new Error('Unit not found');
@@ -2691,12 +2710,15 @@ export class UnitRegistry {
         normalize: (value: unknown) => number;
         expectedValue: number;
         label: string;
+        requireFreshRead?: boolean;
       },
     ): Promise<number | undefined> {
       const {
         objectId, normalize, expectedValue, label,
       } = config;
-      let cachedValue = unit.probeValues.get(objectKey(objectId.type, objectId.instance));
+      let cachedValue = config.requireFreshRead
+        ? undefined
+        : unit.probeValues.get(objectKey(objectId.type, objectId.instance));
       let normalizedVerifiedValue = (
         cachedValue === undefined || !Number.isFinite(cachedValue)
           ? undefined
@@ -2844,7 +2866,9 @@ export class UnitRegistry {
       this.log(`[UnitRegistry] Setting fireplace duration to ${requestedMinutes} min for ${unitId}`);
       const unit = this.units.get(unitId);
       if (!unit) throw new Error('Unit not found');
-      if (unit.transport === 'cloud') return this.cloudSetFireplaceVentilationDuration(unit, requestedMinutes);
+      if (unit.transport === 'cloud') {
+        return this.enqueueWrite(unit, () => this.cloudSetFireplaceVentilationDuration(unit, requestedMinutes));
+      }
 
       const durationMinutes = normalizeFireplaceDurationMinutes(requestedMinutes);
       const writeOptions: WriteOptions = {
@@ -2946,7 +2970,7 @@ export class UnitRegistry {
       this.log(`[UnitRegistry] Activating temporary high for ${unitId}`);
       const unit = this.units.get(unitId);
       if (!unit) throw new Error('Unit not found');
-      if (unit.transport === 'cloud') return this.cloudActivateTemporaryHigh(unit);
+      if (unit.transport === 'cloud') return this.enqueueWrite(unit, () => this.cloudActivateTemporaryHigh(unit));
 
       const writeOptions: WriteOptions = {
         maxSegments: BacnetEnums.MaxSegmentsAccepted.SEGMENTS_0,
@@ -2986,6 +3010,81 @@ export class UnitRegistry {
       return rapidActive || operationMode === OPERATION_MODE_VALUES.TEMPORARY_HIGH;
     }
 
+    async setFanProfileModes(unitId: string, updates: FanProfileUpdate[]) {
+      const unit = this.units.get(unitId);
+      if (!unit) throw new FanProfileError('The ventilation unit is unavailable. Please try again.');
+      const requested = updates.map(({ mode, supply, exhaust }) => ({
+        mode,
+        supply: normalizeFanProfilePercent(supply, mode, 'supply'),
+        exhaust: normalizeFanProfilePercent(exhaust, mode, 'exhaust'),
+      }));
+      if (requested.length === 0) return;
+      const values = await this.readFanProfilePresentValues(unit, requested.map(({ mode }) => mode));
+      const pending = requested.map((target) => {
+        const read = (fan: FanProfileFan) => {
+          const object = FAN_PROFILE_OBJECTS[target.mode][fan];
+          const value = values.get(objectKey(object.type, object.instance));
+          if (value === undefined || !Number.isFinite(value)) {
+            throw new FanProfileError(`Cannot read the ${FAN_MODE_LABELS[target.mode]} ${fan} setting. Try again.`);
+          }
+          return value;
+        };
+        return { target, current: { supply: read('supply'), exhaust: read('exhaust') } };
+      });
+      for (const decrease of [true, false]) {
+        const order = decrease ? FAN_PROFILE_SAVE_ORDER : [...FAN_PROFILE_SAVE_ORDER].reverse();
+        pending.sort((a, b) => order.indexOf(a.target.mode) - order.indexOf(b.target.mode));
+        for (const change of pending) {
+          const { target, current } = change;
+          const next = decrease ? {
+            supply: Math.min(current.supply, target.supply),
+            exhaust: Math.min(current.exhaust, target.exhaust),
+          } : target;
+          if (valuesMatch(current.supply, next.supply) && valuesMatch(current.exhaust, next.exhaust)) continue;
+          await this.writeFanProfileMode(unit, {
+            mode: target.mode, supply: next.supply, exhaust: next.exhaust,
+          });
+          change.current = { supply: next.supply, exhaust: next.exhaust };
+        }
+      }
+    }
+
+    private async readFanProfilePresentValues(unit: UnitState, modes: FanProfileMode[]) {
+      const objects = modes.flatMap((mode) => Object.values(FAN_PROFILE_OBJECTS[mode]));
+      if (unit.transport !== 'cloud') {
+        return this.readPresentValues(this.dependencies.getBacnetClient(unit.bacnetPort), unit, objects);
+      }
+      if (!unit.cloud) throw new FanProfileError('The Flexit cloud connection is unavailable. Please try again.');
+      return this.readCloudPresentValues(unit, objects);
+    }
+
+    private async readCloudPresentValues(
+      unit: UnitState,
+      objects: Array<{ type: number; instance: number }>,
+      allowUnsupported = false,
+    ) {
+      if (!unit.cloud) return new Map<string, number>();
+      const { client, plantId } = unit.cloud;
+      const paths = objects.map(({ type, instance }) => bacnetObjectToCloudPath(type, instance));
+      const values = new Map<string, number>();
+      const supportedPaths = allowUnsupported
+        ? paths.filter((path) => !unit.unsupportedCloudPollPaths.has(path))
+        : paths;
+      if (supportedPaths.length === 0) return values;
+      const response = allowUnsupported
+        ? await this.readCloudPollDatapoints(unit, plantId, supportedPaths)
+        : await client.readDatapoints(plantId, supportedPaths);
+      objects.forEach((object, index) => {
+        const path = paths[index];
+        if (allowUnsupported && unit.unsupportedCloudPollPaths.has(path)) return;
+        const value = (response[`${plantId}${path}`] ?? response[path])?.value?.value;
+        if (typeof value === 'number' && Number.isFinite(value)) {
+          values.set(objectKey(object.type, object.instance), value);
+        }
+      });
+      return values;
+    }
+
     async setFanProfileMode(
       unitId: string,
       mode: FanProfileMode,
@@ -2993,19 +3092,26 @@ export class UnitRegistry {
       requestedExhaustPercent: number,
     ) {
       if (!isFanProfileMode(mode)) throw new Error(`Unsupported fan profile mode '${mode}'`);
-      this.log(
-        `[UnitRegistry] Setting ${mode} fan profile`
-        + ` supply=${requestedSupplyPercent}% exhaust=${requestedExhaustPercent}% for ${unitId}`,
-      );
-
       const unit = this.units.get(unitId);
       if (!unit) throw new Error('Unit not found');
+      return this.writeFanProfileMode(unit, {
+        mode,
+        supply: normalizeFanProfilePercent(requestedSupplyPercent, mode, 'supply'),
+        exhaust: normalizeFanProfilePercent(requestedExhaustPercent, mode, 'exhaust'),
+      });
+    }
+
+    private async writeFanProfileMode(unit: UnitState, profile: FanProfileUpdate) {
+      const { mode, supply: supplyPercent, exhaust: exhaustPercent } = profile;
+      const { unitId } = unit;
+      this.log(
+        `[UnitRegistry] Setting ${mode} fan profile`
+        + ` supply=${supplyPercent}% exhaust=${exhaustPercent}% for ${unitId}`,
+      );
       if (unit.transport === 'cloud') {
-        return this.cloudSetFanProfileMode(unit, mode, requestedSupplyPercent, requestedExhaustPercent);
+        return this.cloudSetFanProfileMode(unit, mode, supplyPercent, exhaustPercent);
       }
 
-      const supplyPercent = normalizeFanProfilePercent(requestedSupplyPercent, mode, 'supply');
-      const exhaustPercent = normalizeFanProfilePercent(requestedExhaustPercent, mode, 'exhaust');
       const writeOptions: WriteOptions = {
         maxSegments: BacnetEnums.MaxSegmentsAccepted.SEGMENTS_0,
         maxApdu: BacnetEnums.MaxApduLengthAccepted.OCTETS_1476,
@@ -3044,32 +3150,111 @@ export class UnitRegistry {
           unit,
           [objects.supply, objects.exhaust],
         );
-        const verifiedSupply = normalizeFanProfilePercent(
+        const verifiedSupply = readFanProfilePercent(
           verifiedValues.get(objectKey(objects.supply.type, objects.supply.instance)),
           mode,
           'supply',
         );
-        const verifiedExhaust = normalizeFanProfilePercent(
+        const verifiedExhaust = readFanProfilePercent(
           verifiedValues.get(objectKey(objects.exhaust.type, objects.exhaust.instance)),
           mode,
           'exhaust',
         );
+        await this.assertFanProfileApplied(unit, mode, {
+          supply: supplyPercent, exhaust: exhaustPercent,
+        }, {
+          supply: verifiedSupply, exhaust: verifiedExhaust,
+        });
         this.log(
           `[UnitRegistry] Verified ${mode} fan profile`
           + ` supply=${verifiedSupply}% exhaust=${verifiedExhaust}% for ${unitId}`,
         );
 
-        const settingsForMode = FAN_PROFILE_SETTING_KEYS[mode];
-        for (const device of unit.devices) {
-          this.updateDeviceSettings(device, {
-            [settingsForMode.supply]: verifiedSupply,
-            [settingsForMode.exhaust]: verifiedExhaust,
-          }).catch((err) => {
-            this.log(`[UnitRegistry] Failed to sync ${mode} fan settings for ${unitId}:`, err);
-          });
-        }
+        await this.syncFanProfileSettingsAfterWrite(unit, mode, { supply: verifiedSupply, exhaust: verifiedExhaust });
 
         this.pollUnit(unitId);
+      });
+    }
+
+    private async syncFanProfileSettingsAfterWrite(
+      unit: UnitState,
+      mode: FanProfileMode,
+      actual: Record<FanProfileFan, number>,
+    ) {
+      const settings: Record<string, number> = {};
+      for (const fan of ['supply', 'exhaust'] as const) {
+        const value = actual[fan];
+        if (value >= MIN_FAN_PROFILE_PERCENT && value <= MAX_FAN_PROFILE_PERCENT) {
+          settings[FAN_PROFILE_SETTING_KEYS[mode][fan]] = Math.round(value);
+        }
+      }
+      if (Object.keys(settings).length === 0) return;
+      for (const device of unit.devices) {
+        await this.updateDeviceSettings(device, settings).catch((error) => {
+          this.log(`[UnitRegistry] Failed to sync ${mode} fan settings for ${unit.unitId}:`, error);
+        });
+      }
+    }
+
+    private async assertFanProfileApplied(
+      unit: UnitState,
+      mode: FanProfileMode,
+      requested: Record<FanProfileFan, number>,
+      actual: Record<FanProfileFan, number>,
+    ) {
+      if (valuesMatch(requested.supply, actual.supply) && valuesMatch(requested.exhaust, actual.exhaust)) return;
+      this.pollUnit(unit.unitId);
+      const ranges = await Promise.all((['supply', 'exhaust'] as const).map((fan) => (
+        this.describeFanProfileRange(unit, mode, fan)
+      )));
+      const limits = ranges.filter(Boolean).join('; ');
+      const belowAway = mode === 'home' && (['supply', 'exhaust'] as const).some((fan) => {
+        const away = FAN_PROFILE_OBJECTS.away[fan];
+        const value = unit.probeValues.get(objectKey(away.type, away.instance));
+        return typeof value === 'number' && requested[fan] < value;
+      });
+      const hint = belowAway
+        ? 'To lower Home further, try lowering Away first.'
+        : 'Check the mode settings in Flexit GO before retrying.';
+      throw new FanProfileError(
+        `${FAN_MODE_LABELS[mode]} fan speeds weren't fully saved.`
+        + (limits ? ` Allowed now: ${limits}.` : '')
+        + ` Current: supply ${actual.supply}%; exhaust ${actual.exhaust}%. ${hint}`,
+      );
+    }
+
+    private async describeFanProfileRange(unit: UnitState, mode: FanProfileMode, fan: FanProfileFan): Promise<string> {
+      if (unit.transport === 'cloud') return '';
+      const objectId = FAN_PROFILE_OBJECTS[mode][fan];
+      const client = this.dependencies.getBacnetClient(unit.bacnetPort);
+      return new Promise<string>((resolve) => {
+        const timeout = setTimeout(() => resolve(''), this.getWriteTimeoutMs());
+        const finish = (description: string) => {
+          clearTimeout(timeout);
+          resolve(description);
+        };
+        try {
+          client.readPropertyMultiple(unit.ip, [{
+            objectId,
+            properties: [{ id: FAN_PROFILE_RANGE_MIN_PROPERTY }, { id: FAN_PROFILE_RANGE_MAX_PROPERTY }],
+          }], (error: unknown, response: any) => {
+            if (error) return finish('');
+            const objects = Array.isArray(response) ? response : response?.values;
+            const object = Array.isArray(objects) ? objects.find((entry: any) => (
+              entry?.objectId?.type === objectId.type && entry?.objectId?.instance === objectId.instance
+            )) : undefined;
+            const properties = Array.isArray(object?.values) ? object.values : [];
+            const minProperty = properties.find((entry: any) => entry?.id === FAN_PROFILE_RANGE_MIN_PROPERTY);
+            const maxProperty = properties.find((entry: any) => entry?.id === FAN_PROFILE_RANGE_MAX_PROPERTY);
+            const min = minProperty?.value?.[0]?.value;
+            const max = maxProperty?.value?.[0]?.value;
+            if (typeof min !== 'number' || typeof max !== 'number' || !Number.isFinite(min)
+              || !Number.isFinite(max) || min > max) return finish('');
+            finish(`${fan} ${min}–${max}%`);
+          });
+        } catch {
+          finish('');
+        }
       });
     }
 
@@ -3837,6 +4022,7 @@ export class UnitRegistry {
           normalize: normalizeFreeCoolingMinOnTimeSeconds,
         },
         ...Object.values(FREE_COOLING_DT_POINTS),
+        FREE_COOLING_START_MARGIN_POINT,
       ], updates);
 
       if (Object.keys(updates).length === 0) return;
@@ -3928,8 +4114,7 @@ export class UnitRegistry {
           if (nextValue === undefined || !Number.isFinite(nextValue)) continue;
 
           const normalized = Math.round(nextValue);
-          const range = fanProfilePercentRange(mode, fan);
-          if (normalized < range.min || normalized > range.max) {
+          if (normalized < MIN_FAN_PROFILE_PERCENT || normalized > MAX_FAN_PROFILE_PERCENT) {
             this.log(
               `[UnitRegistry] Ignoring out-of-range ${mode} ${fan} fan profile value`
               + ` ${nextValue} from ${device.getData().unitId}`,
@@ -4436,7 +4621,7 @@ export class UnitRegistry {
       this.log(`[UnitRegistry] Setting fan mode to '${mode}' for ${unitId}`);
       const unit = this.units.get(unitId);
       if (!unit) throw new Error('Unit not found');
-      if (unit.transport === 'cloud') return this.cloudSetFanMode(unit, mode);
+      if (unit.transport === 'cloud') return this.enqueueWrite(unit, () => this.cloudSetFanMode(unit, mode));
       const writeOptions: WriteOptions = {
         maxSegments: BacnetEnums.MaxSegmentsAccepted.SEGMENTS_0,
         maxApdu: BacnetEnums.MaxApduLengthAccepted.OCTETS_1476,
@@ -4450,7 +4635,7 @@ export class UnitRegistry {
       this.log(`[UnitRegistry] Stopping ventilation for ${unitId}`);
       const unit = this.units.get(unitId);
       if (!unit) throw new Error('Unit not found');
-      if (unit.transport === 'cloud') return this.cloudStopVentilation(unit);
+      if (unit.transport === 'cloud') return this.enqueueWrite(unit, () => this.cloudStopVentilation(unit));
       const writeOptions: WriteOptions = {
         maxSegments: BacnetEnums.MaxSegmentsAccepted.SEGMENTS_0,
         maxApdu: BacnetEnums.MaxApduLengthAccepted.OCTETS_1476,
@@ -4466,7 +4651,6 @@ export class UnitRegistry {
       }
 
       const context = this.buildFanModeWriteContext(unit, STOP_WRITE_TAG, writeOptions);
-      const temporaryModeState = this.readTemporaryModeState(unit);
 
       unit.deferredMode = undefined;
       unit.deferredSince = undefined;
@@ -4477,7 +4661,10 @@ export class UnitRegistry {
       unit.expectedModeAt = undefined;
       unit.lastMismatchKey = undefined;
 
-      await this.exitTemporaryModes(context, temporaryModeState, STOP_WRITE_TAG);
+      const { rapidActive } = await this.prepareFireplaceTransition(
+        unit, STOP_WRITE_TAG, (value) => this.writeFireplaceTrigger(context, value),
+      );
+      await this.exitLocalTemporaryModes(context, rapidActive, this.isCookerModeActive(unit));
 
       if (unit.blockedWrites.has(context.ventilationModeKey)) {
         throw new Error('Ventilation mode write blocked; cannot stop ventilation.');
@@ -4534,38 +4721,136 @@ export class UnitRegistry {
       };
     }
 
-    private readTemporaryModeState(unit: UnitState): TemporaryModeState {
-      const operationMode = Math.round(unit.probeValues.get(OPERATION_MODE_KEY) ?? NaN);
-      const fireplaceActive = (unit.probeValues.get(FIREPLACE_ACTIVE_KEY) ?? 0) === 1;
-      const fireplaceModeReported = operationMode === OPERATION_MODE_VALUES.FIREPLACE;
-      const cookerModeReported = operationMode === OPERATION_MODE_VALUES.COOKER_HOOD;
-      const cookerRequested = this.hasPendingWriteValue(unit, COOKER_HOOD_KEY, 1);
-      return {
-        temporaryRapidActive: this.isTemporaryRapidActive(unit),
-        fireplaceAlreadyActive: fireplaceActive || fireplaceModeReported,
-        cookerAlreadyActive: cookerModeReported || cookerRequested,
-        fireplaceRuntime: clamp(
-          Math.round(
-            unit.probeValues.get(FIREPLACE_RUNTIME_KEY) ?? DEFAULT_FIREPLACE_VENTILATION_MINUTES,
-          ),
-          1,
-          360,
-        ),
-      };
+    private readFireplaceRuntime(unit: UnitState) {
+      return clamp(
+        Math.round(unit.probeValues.get(FIREPLACE_RUNTIME_KEY) ?? DEFAULT_FIREPLACE_VENTILATION_MINUTES),
+        1,
+        360,
+      );
     }
 
-    private async exitTemporaryModes(
-      context: FanModeWriteContext,
-      state: TemporaryModeState,
-      targetMode: string,
-    ) {
-      if (targetMode !== 'fireplace' && state.fireplaceAlreadyActive) {
-        await this.writeFireplaceTrigger(context, TRIGGER_VALUE);
+    private isCookerModeActive(unit: UnitState) {
+      return Math.round(unit.probeValues.get(OPERATION_MODE_KEY) ?? NaN) === OPERATION_MODE_VALUES.COOKER_HOOD
+        || this.hasPendingWriteValue(unit, COOKER_HOOD_KEY, COOKER_HOOD_ON);
+    }
+
+    private async readTemporaryVentilationPoints(unit: UnitState): Promise<Map<string, number>> {
+      try {
+        if (unit.transport === 'cloud') {
+          return await this.readCloudPresentValues(unit, TEMPORARY_VENTILATION_POINTS, true);
+        }
+        const client = this.dependencies.getBacnetClient(unit.bacnetPort);
+        try {
+          return await this.readPresentValues(client, unit, TEMPORARY_VENTILATION_POINTS, false);
+        } catch (error) {
+          // A BACnet service error can reject the entire batch on some controllers.
+          if (!/Class:\d+/.test(formatErrorMessage(error))) throw error;
+          const reads = await Promise.allSettled(TEMPORARY_VENTILATION_POINTS.map(
+            (object) => this.readPresentValue(client, unit, object),
+          ));
+          const values = new Map<string, number>();
+          reads.forEach((read, index) => {
+            if (read.status !== 'fulfilled') return;
+            const { type, instance } = TEMPORARY_VENTILATION_POINTS[index];
+            values.set(objectKey(type, instance), read.value);
+          });
+          return values;
+        }
+      } catch (error) {
+        if (error instanceof AuthenticationError) throw error;
+        this.log(`[UnitRegistry] Failed to read temporary ventilation state for ${unit.unitId}:`, error);
+        return new Map();
       }
-      if (targetMode !== 'fireplace' && targetMode !== 'high' && state.temporaryRapidActive) {
+    }
+
+    private async readSettledTemporaryVentilationPoints(
+      unit: UnitState,
+      recheckRapid: boolean,
+      triggerPending = false,
+    ) {
+      let values = await this.readTemporaryVentilationPoints(unit);
+      for (let recheck = 0; ; recheck++) {
+        const trigger = values.get(FIREPLACE_TRIGGER_KEY);
+        // Keep waiting if a read omits a trigger that was awaiting processing.
+        if (trigger === TRIGGER_VALUE) triggerPending = true;
+        if (trigger === FIREPLACE_TRIGGER_IDLE) triggerPending = false;
+        const rapidActive = this.readTemporaryVentilationActive(
+          values, RAPID_ACTIVE_KEY, OPERATION_MODE_VALUES.TEMPORARY_HIGH,
+        );
+        const rapidUnconfirmed = recheckRapid && rapidActive === undefined;
+        if (recheck === FIREPLACE_TRIGGER_RECHECKS || (!triggerPending && !rapidUnconfirmed)) {
+          return { values, triggerPending, rapidActive };
+        }
+        await new Promise((resolve) => setTimeout(resolve, FIREPLACE_TRIGGER_RECHECK_INTERVAL_MS));
+        values = await this.readTemporaryVentilationPoints(unit);
+      }
+    }
+
+    private readTemporaryVentilationActive(values: Map<string, number>, key: string, activeMode: number) {
+      const active = values.get(key);
+      if (active === 0 || active === 1) return active === 1;
+      const operationMode = values.get(OPERATION_MODE_KEY);
+      if (operationMode === undefined || !Number.isInteger(operationMode) || operationMode < 1) return undefined;
+      return operationMode === activeMode;
+    }
+
+    private async prepareFireplaceTransition(
+      unit: UnitState,
+      targetMode: string,
+      writeTrigger: (value: number) => Promise<boolean>,
+    ) {
+      const wantsFireplace = targetMode === 'fireplace';
+      const recheckRapid = targetMode !== 'high' && this.isTemporaryRapidActive(unit);
+      let state = await this.readSettledTemporaryVentilationPoints(unit, recheckRapid);
+      let trigger = state.values.get(FIREPLACE_TRIGGER_KEY);
+      let active = this.readTemporaryVentilationActive(
+        state.values, FIREPLACE_ACTIVE_KEY, OPERATION_MODE_VALUES.FIREPLACE,
+      );
+      if (wantsFireplace && active === true) return { applyMode: false, rapidActive: false };
+      if (wantsFireplace && recheckRapid && state.rapidActive === undefined) {
+        throw new Error('Could not confirm temporary High state. Try again.');
+      }
+
+      const needsReset = state.triggerPending;
+      if (needsReset) {
+        if (await writeTrigger(FIREPLACE_TRIGGER_IDLE)) {
+          state = await this.readSettledTemporaryVentilationPoints(unit, recheckRapid, true);
+          trigger = state.values.get(FIREPLACE_TRIGGER_KEY);
+          active = this.readTemporaryVentilationActive(
+            state.values, FIREPLACE_ACTIVE_KEY, OPERATION_MODE_VALUES.FIREPLACE,
+          );
+        }
+        if (trigger !== FIREPLACE_TRIGGER_IDLE) {
+          if (wantsFireplace) throw new Error('Could not clear the fireplace trigger. Try again.');
+          this.log(`[UnitRegistry] Could not clear the fireplace trigger for ${unit.unitId}.`);
+        }
+      }
+
+      const canToggle = trigger === FIREPLACE_TRIGGER_IDLE || (!needsReset && trigger === undefined);
+      if (wantsFireplace) {
+        if (active === true) return { applyMode: false, rapidActive: false };
+        if (active !== false || !canToggle) throw new Error('Could not confirm fireplace state. Try again.');
+      } else if (active === true && canToggle) {
+        await writeTrigger(TRIGGER_VALUE);
+      }
+
+      if (recheckRapid && state.rapidActive === undefined) {
+        if (wantsFireplace) throw new Error('Could not confirm temporary High state. Try again.');
+        this.log(`[UnitRegistry] Could not confirm temporary High cancellation for ${unit.unitId}.`);
+      }
+
+      return { applyMode: true, rapidActive: state.rapidActive === true };
+    }
+
+    private async exitLocalTemporaryModes(
+      context: FanModeWriteContext,
+      rapidActive: boolean,
+      cookerActive: boolean,
+    ) {
+      if (context.mode !== 'fireplace' && context.mode !== 'high' && rapidActive) {
         await this.writeRapidTrigger(context, TRIGGER_VALUE);
       }
-      if (targetMode !== 'cooker' && state.cookerAlreadyActive) {
+      if (context.mode !== 'cooker' && cookerActive) {
         await this.relinquishCookerHood(context);
       }
     }
@@ -4587,31 +4872,22 @@ export class UnitRegistry {
       }
 
       const context = this.buildFanModeWriteContext(unit, mode, writeOptions);
-      const {
-        temporaryRapidActive,
-        fireplaceAlreadyActive,
-        cookerAlreadyActive,
-        fireplaceRuntime,
-      } = this.readTemporaryModeState(unit);
-
       if (mode !== 'fireplace') {
         unit.deferredMode = undefined;
         unit.deferredSince = undefined;
       }
-      if (mode === 'fireplace' && fireplaceAlreadyActive) {
-        this.log(`[UnitRegistry] Fireplace already active for ${unit.unitId}, skipping trigger.`);
-        return;
-      }
+
+      const { applyMode, rapidActive } = await this.prepareFireplaceTransition(
+        unit, mode, (value) => this.writeFireplaceTrigger(context, value),
+      );
+      if (!applyMode) return;
+      const cookerAlreadyActive = this.isCookerModeActive(unit);
 
       unit.expectedMode = mode;
       unit.expectedModeAt = Date.now();
       unit.lastMismatchKey = undefined;
 
-      await this.exitTemporaryModes(
-        context,
-        { temporaryRapidActive, fireplaceAlreadyActive, cookerAlreadyActive, fireplaceRuntime },
-        mode,
-      );
+      await this.exitLocalTemporaryModes(context, rapidActive, cookerAlreadyActive);
 
       // Away, cooker and fireplace never write the ventilation mode themselves, so a unit
       // sitting in STOP would keep both fans off while reporting the requested mode.
@@ -4637,7 +4913,7 @@ export class UnitRegistry {
           await this.applyCookerMode(context, cookerAlreadyActive);
           return;
         case 'fireplace':
-          await this.applyFireplaceMode(context, fireplaceRuntime, temporaryRapidActive);
+          await this.applyFireplaceMode(context, this.readFireplaceRuntime(unit), rapidActive);
           return;
         default:
           this.log(`[UnitRegistry] Unsupported fan mode '${mode}' for ${unit.unitId}`);
@@ -4836,7 +5112,7 @@ export class UnitRegistry {
         objectId: BACNET_OBJECTS.fireplaceVentilationTrigger,
         tag: BacnetEnums.ApplicationTags.UNSIGNED_INTEGER,
         value,
-        priority: DEFAULT_WRITE_PRIORITY,
+        priority: value === FIREPLACE_TRIGGER_IDLE ? BacnetEnums.ASN1_NO_PRIORITY : DEFAULT_WRITE_PRIORITY,
       });
     }
 
@@ -4931,6 +5207,7 @@ export class UnitRegistry {
       client: any,
       unit: UnitState,
       objectIds: Array<{ type: number; instance: number }>,
+      requireAll = true,
     ): Promise<Map<string, number>> {
       return new Promise<Map<string, number>>((resolve, reject) => {
         let handled = false;
@@ -4972,12 +5249,12 @@ export class UnitRegistry {
               }
             }
 
-            for (const objectId of objectIds) {
-              const key = objectKey(objectId.type, objectId.instance);
-              if (!extracted.has(key)) {
-                reject(new Error(`Missing present value for ${objectId.type}:${objectId.instance}`));
-                return;
-              }
+            const missing = requireAll && objectIds.find(({ type, instance }) => (
+              !extracted.has(objectKey(type, instance))
+            ));
+            if (missing) {
+              reject(new Error(`Missing present value for ${missing.type}:${missing.instance}`));
+              return;
             }
             resolve(extracted);
           });
@@ -5161,13 +5438,7 @@ export class UnitRegistry {
           paths.slice(midpoint),
           depth + 1,
         );
-        const datapoints = { ...firstHalf, ...secondHalf };
-        if (Object.keys(datapoints).length === 0) {
-          throw new Error(
-            `[UnitRegistry] Cloud poll for ${unit.unitId} (plant ${plantId}) returned no datapoints`,
-          );
-        }
-        return datapoints;
+        return { ...firstHalf, ...secondHalf };
       }
     }
 
@@ -5395,30 +5666,65 @@ export class UnitRegistry {
       requestedSupplyPercent: number,
       requestedExhaustPercent: number,
     ) {
-      const supplyPercent = normalizeFanProfilePercent(requestedSupplyPercent, mode, 'supply');
-      const exhaustPercent = normalizeFanProfilePercent(requestedExhaustPercent, mode, 'exhaust');
+      const supplyPercent = requestedSupplyPercent;
+      const exhaustPercent = requestedExhaustPercent;
+      if (!unit.cloud) throw new FanProfileError('The Flexit cloud connection is unavailable. Please try again.');
+      const { client, plantId } = unit.cloud;
       const objects = FAN_PROFILE_OBJECTS[mode];
-
-      this.log(
-        `[UnitRegistry] Cloud: updating ${mode} fan profile to`
-        + ` supply=${supplyPercent}% exhaust=${exhaustPercent}% for ${unit.unitId}`,
-      );
-
-      const supplyOk = await this.cloudWriteDatapoint(unit, objects.supply, supplyPercent);
-      const exhaustOk = await this.cloudWriteDatapoint(unit, objects.exhaust, exhaustPercent);
-      if (!supplyOk || !exhaustOk) throw new Error(`Failed to write ${mode} fan profile via cloud`);
-
-      const settingsForMode = FAN_PROFILE_SETTING_KEYS[mode];
-      for (const device of unit.devices) {
-        this.updateDeviceSettings(device, {
-          [settingsForMode.supply]: supplyPercent,
-          [settingsForMode.exhaust]: exhaustPercent,
-        }).catch((err) => {
-          this.log(`[UnitRegistry] Failed to sync ${mode} fan settings for ${unit.unitId}:`, err);
-        });
+      const requested = { supply: supplyPercent, exhaust: exhaustPercent };
+      const write = async (fan: FanProfileFan) => {
+        const objectId = objects[fan];
+        try {
+          const ok = await client.writeDatapoint(
+            plantId, bacnetObjectToCloudPath(objectId.type, objectId.instance), requested[fan],
+          );
+          if (!ok) {
+            throw new FanProfileError(`Flexit cloud did not accept the ${FAN_MODE_LABELS[mode]} ${fan} setting.`);
+          }
+        } catch (error) {
+          if (error instanceof HttpError) {
+            throw new FanProfileError(
+              `Flexit cloud rejected the ${FAN_MODE_LABELS[mode]} fan settings`
+              + ` (HTTP ${error.status}: ${error.statusText}).`
+              + ' Check the allowed fan-profile values and account access in Flexit GO.',
+            );
+          }
+          throw error;
+        }
+      };
+      try {
+        await write('supply');
+        await write('exhaust');
+        await this.cloudPollUnit(unit);
+        const [supply, exhaust] = await Promise.all((['supply', 'exhaust'] as const).map(async (fan) => {
+          const value = await this.cloudReadNumericWithRetry(unit, {
+            objectId: objects[fan],
+            normalize: (raw) => readFanProfilePercent(raw, mode, fan),
+            expectedValue: requested[fan],
+            label: `${mode} ${fan} fan profile`,
+            requireFreshRead: true,
+          });
+          if (value === undefined) {
+            throw new FanProfileError(
+              `Could not confirm the ${FAN_MODE_LABELS[mode]} ${fan} setting from Flexit cloud.`,
+            );
+          }
+          return value;
+        }));
+        const actual = { supply, exhaust };
+        await this.assertFanProfileApplied(unit, mode, requested, actual);
+        await this.syncFanProfileSettingsAfterWrite(unit, mode, actual);
+      } catch (error) {
+        this.pollUnit(unit.unitId);
+        if (error instanceof HttpError) {
+          throw new FanProfileError(
+            `The ${FAN_MODE_LABELS[mode]} fan settings were sent, but could not be confirmed`
+            + ` (HTTP ${error.status}: ${error.statusText}).`
+            + ' Check the saved fan-profile values in Flexit GO before retrying.',
+          );
+        }
+        throw error;
       }
-
-      await this.cloudPollUnit(unit);
     }
 
     private async cloudWriteFireplaceMode(unit: UnitState, temporaryRapidActive: boolean) {
@@ -5426,15 +5732,8 @@ export class UnitRegistry {
       if (comfortState !== 1) {
         await this.cloudWriteDatapoint(unit, BACNET_OBJECTS.comfortButton, 1);
       }
-      const runtime = clamp(
-        Math.round(
-          unit.probeValues.get(FIREPLACE_RUNTIME_KEY)
-          ?? DEFAULT_FIREPLACE_VENTILATION_MINUTES,
-        ),
-        1, 360,
-      );
       await this.cloudWriteDatapoint(
-        unit, BACNET_OBJECTS.fireplaceVentilationRuntime, runtime,
+        unit, BACNET_OBJECTS.fireplaceVentilationRuntime, this.readFireplaceRuntime(unit),
       );
       if (temporaryRapidActive) {
         await this.cloudWriteDatapoint(
@@ -5464,33 +5763,21 @@ export class UnitRegistry {
         return;
       }
 
-      const fireplaceActive = (unit.probeValues.get(FIREPLACE_ACTIVE_KEY) ?? 0) === 1;
-      const operationMode = Math.round(unit.probeValues.get(OPERATION_MODE_KEY) ?? NaN);
-      const fireplaceAlreadyActive = fireplaceActive
-        || operationMode === OPERATION_MODE_VALUES.FIREPLACE;
-      const temporaryRapidActive = this.isTemporaryRapidActive(unit);
-
       if (mode !== 'fireplace') {
         unit.deferredMode = undefined;
         unit.deferredSince = undefined;
       }
-      if (mode === 'fireplace' && fireplaceAlreadyActive) {
-        this.log(
-          `[UnitRegistry] Cloud: fireplace already active for ${unit.unitId}, skipping.`,
-        );
-        return;
-      }
+
+      const { applyMode, rapidActive } = await this.prepareFireplaceTransition(
+        unit, mode, (value) => this.cloudWriteDatapoint(unit, BACNET_OBJECTS.fireplaceVentilationTrigger, value),
+      );
+      if (!applyMode) return;
 
       unit.expectedMode = mode;
       unit.expectedModeAt = Date.now();
       unit.lastMismatchKey = undefined;
 
-      if (mode !== 'fireplace' && fireplaceAlreadyActive) {
-        await this.cloudWriteDatapoint(
-          unit, BACNET_OBJECTS.fireplaceVentilationTrigger, TRIGGER_VALUE,
-        );
-      }
-      if (mode !== 'fireplace' && mode !== 'high' && temporaryRapidActive) {
+      if (mode !== 'fireplace' && mode !== 'high' && rapidActive) {
         await this.cloudWriteDatapoint(
           unit, BACNET_OBJECTS.rapidVentilationTrigger, TRIGGER_VALUE,
         );
@@ -5524,7 +5811,7 @@ export class UnitRegistry {
           );
           break;
         case 'fireplace':
-          await this.cloudWriteFireplaceMode(unit, temporaryRapidActive);
+          await this.cloudWriteFireplaceMode(unit, rapidActive);
           break;
         default:
           this.log(
@@ -5539,20 +5826,17 @@ export class UnitRegistry {
     private async cloudStopVentilation(unit: UnitState) {
       this.log(`[UnitRegistry] Cloud: stopping ventilation for ${unit.unitId}`);
 
-      const { temporaryRapidActive, fireplaceAlreadyActive } = this.readTemporaryModeState(unit);
-
       unit.deferredMode = undefined;
       unit.deferredSince = undefined;
       unit.expectedMode = undefined;
       unit.expectedModeAt = undefined;
       unit.lastMismatchKey = undefined;
 
-      if (fireplaceAlreadyActive) {
-        await this.cloudWriteDatapoint(
-          unit, BACNET_OBJECTS.fireplaceVentilationTrigger, TRIGGER_VALUE,
-        );
-      }
-      if (temporaryRapidActive) {
+      const { rapidActive } = await this.prepareFireplaceTransition(
+        unit, STOP_WRITE_TAG,
+        (value) => this.cloudWriteDatapoint(unit, BACNET_OBJECTS.fireplaceVentilationTrigger, value),
+      );
+      if (rapidActive) {
         await this.cloudWriteDatapoint(
           unit, BACNET_OBJECTS.rapidVentilationTrigger, TRIGGER_VALUE,
         );

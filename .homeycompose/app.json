@@ -1,6 +1,6 @@
 {
   "id": "com.barelysufficient.flexit",
-  "version": "1.12.0",
+  "version": "1.16.0",
   "compatibility": ">=12.3.0",
   "platforms": [
     "local"
@@ -42,6 +42,9 @@
     "donate": {
       "githubSponsors": {
         "username": "olemarkus"
+      },
+      "paypal": {
+        "username": "olemwith"
       }
     }
   }

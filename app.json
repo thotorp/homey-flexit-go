@@ -1,7 +1,7 @@
 {
   "_comment": "This file is generated. Please edit .homeycompose/app.json instead.",
   "id": "com.barelysufficient.flexit",
-  "version": "1.12.0",
+  "version": "1.16.0",
   "compatibility": ">=12.3.0",
   "platforms": [
     "local"
@@ -43,6 +43,9 @@
     "donate": {
       "githubSponsors": {
         "username": "olemarkus"
+      },
+      "paypal": {
+        "username": "olemwith"
       }
     }
   },
@@ -1885,7 +1888,24 @@
               "max": 30,
               "step": 0.5,
               "hint": {
-                "en": "Based on the extract air temperature, the air leaving the rooms. Free cooling can start when the extract air is warmer than this, and stops when the extract air has cooled below it."
+                "en": "Based on the extract air temperature, the air leaving the rooms. Free cooling can start once the extract air is warmer than this plus the start margin below, and stops when the extract air has cooled below it."
+              }
+            },
+            {
+              "id": "free_cooling_start_margin_k",
+              "type": "number",
+              "label": {
+                "en": "Start margin above setpoint"
+              },
+              "units": {
+                "en": "K"
+              },
+              "value": 2,
+              "min": 0,
+              "max": 10,
+              "step": 0.5,
+              "hint": {
+                "en": "Free cooling only starts once the extract air is this much above the extract air setpoint. It is not shown in Flexit GO, so a setpoint of 23 with the factory margin of 2 K starts free cooling at 25."
               }
             },
             {
@@ -2169,7 +2189,7 @@
                     "en": "%"
                   },
                   "value": 80,
-                  "min": 56,
+                  "min": 30,
                   "max": 100,
                   "step": 1
                 },
@@ -2183,8 +2203,8 @@
                     "en": "%"
                   },
                   "value": 79,
-                  "min": 55,
-                  "max": 99,
+                  "min": 30,
+                  "max": 100,
                   "step": 1
                 }
               ]
@@ -2206,7 +2226,7 @@
                   },
                   "value": 56,
                   "min": 30,
-                  "max": 80,
+                  "max": 100,
                   "step": 1
                 },
                 {
@@ -2220,7 +2240,7 @@
                   },
                   "value": 55,
                   "min": 30,
-                  "max": 79,
+                  "max": 100,
                   "step": 1
                 }
               ]
@@ -2241,7 +2261,7 @@
                     "en": "%"
                   },
                   "value": 100,
-                  "min": 80,
+                  "min": 30,
                   "max": 100,
                   "step": 1
                 },
@@ -2255,7 +2275,7 @@
                     "en": "%"
                   },
                   "value": 99,
-                  "min": 79,
+                  "min": 30,
                   "max": 100,
                   "step": 1
                 }
@@ -3044,7 +3064,24 @@
               "max": 30,
               "step": 0.5,
               "hint": {
-                "en": "Based on the extract air temperature, the air leaving the rooms. Free cooling can start when the extract air is warmer than this, and stops when the extract air has cooled below it."
+                "en": "Based on the extract air temperature, the air leaving the rooms. Free cooling can start once the extract air is warmer than this plus the start margin below, and stops when the extract air has cooled below it."
+              }
+            },
+            {
+              "id": "free_cooling_start_margin_k",
+              "type": "number",
+              "label": {
+                "en": "Start margin above setpoint"
+              },
+              "units": {
+                "en": "K"
+              },
+              "value": 2,
+              "min": 0,
+              "max": 10,
+              "step": 0.5,
+              "hint": {
+                "en": "Free cooling only starts once the extract air is this much above the extract air setpoint. It is not shown in Flexit GO, so a setpoint of 23 with the factory margin of 2 K starts free cooling at 25."
               }
             },
             {
@@ -3328,7 +3365,7 @@
                     "en": "%"
                   },
                   "value": 80,
-                  "min": 56,
+                  "min": 30,
                   "max": 100,
                   "step": 1
                 },
@@ -3342,8 +3379,8 @@
                     "en": "%"
                   },
                   "value": 79,
-                  "min": 55,
-                  "max": 99,
+                  "min": 30,
+                  "max": 100,
                   "step": 1
                 }
               ]
@@ -3365,7 +3402,7 @@
                   },
                   "value": 56,
                   "min": 30,
-                  "max": 80,
+                  "max": 100,
                   "step": 1
                 },
                 {
@@ -3379,7 +3416,7 @@
                   },
                   "value": 55,
                   "min": 30,
-                  "max": 79,
+                  "max": 100,
                   "step": 1
                 }
               ]
@@ -3400,7 +3437,7 @@
                     "en": "%"
                   },
                   "value": 100,
-                  "min": 80,
+                  "min": 30,
                   "max": 100,
                   "step": 1
                 },
@@ -3414,7 +3451,7 @@
                     "en": "%"
                   },
                   "value": 99,
-                  "min": 79,
+                  "min": 30,
                   "max": 100,
                   "step": 1
                 }

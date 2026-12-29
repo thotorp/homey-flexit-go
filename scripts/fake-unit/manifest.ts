@@ -357,6 +357,8 @@ export const SUPPORTED_POINTS: SupportedPoint[] = [
     'Free cooling, dT B3-B4 start', { min: 0, max: 10, units: 'K', requiresPriority13: true }),
   point('free_cooling_dt_stop', 'ANALOG_VALUE', 1937, 'real', 'RW', 'observed',
     'Free cooling, dT B3-B4 stop', { min: 0, max: 10, units: 'K', requiresPriority13: true }),
+  point('free_cooling_start_margin', 'ANALOG_VALUE', 1933, 'real', 'RW', 'observed',
+    'Free cooling, d B3-setpoint start', { min: 0, max: 10, units: 'K', requiresPriority13: true }),
   point('deicing_rotor_active', 'BINARY_VALUE', 404, 'enum', 'R', 'observed',
     'De-icing, rotor active', { min: 0, max: 1 }),
   point('deicing_fan_active', 'BINARY_VALUE', 405, 'enum', 'R', 'observed',
@@ -532,7 +534,7 @@ export const SUPPORTED_POINTS: SupportedPoint[] = [
     'observed',
     'Setpoint supply air HIGH',
     {
-      min: 80,
+      min: 30,
       max: 100,
       units: '%',
       requiresPriority13: true,
@@ -547,7 +549,7 @@ export const SUPPORTED_POINTS: SupportedPoint[] = [
     'observed',
     'Setpoint supply air HOME',
     {
-      min: 56,
+      min: 30,
       max: 100,
       units: '%',
       requiresPriority13: true,
@@ -563,7 +565,7 @@ export const SUPPORTED_POINTS: SupportedPoint[] = [
     'Setpoint supply air AWAY',
     {
       min: 30,
-      max: 80,
+      max: 100,
       units: '%',
       requiresPriority13: true,
     },
@@ -607,7 +609,7 @@ export const SUPPORTED_POINTS: SupportedPoint[] = [
     'observed',
     'Setpoint exhaust air HIGH',
     {
-      min: 79,
+      min: 30,
       max: 100,
       units: '%',
       requiresPriority13: true,
@@ -622,8 +624,8 @@ export const SUPPORTED_POINTS: SupportedPoint[] = [
     'observed',
     'Setpoint exhaust air HOME',
     {
-      min: 55,
-      max: 99,
+      min: 30,
+      max: 100,
       units: '%',
       requiresPriority13: true,
     },
@@ -638,7 +640,7 @@ export const SUPPORTED_POINTS: SupportedPoint[] = [
     'Setpoint exhaust air AWAY',
     {
       min: 30,
-      max: 79,
+      max: 100,
       units: '%',
       requiresPriority13: true,
     },
@@ -933,6 +935,7 @@ export const DEFAULT_POINT_VALUES: Record<string, number> = {
   [key('POSITIVE_INTEGER_VALUE', 296)]: 600,
   [key('ANALOG_VALUE', 1936)]: 1.5,
   [key('ANALOG_VALUE', 1937)]: 0.5,
+  [key('ANALOG_VALUE', 1933)]: 2,
   [key('BINARY_VALUE', 404)]: 0,
   [key('BINARY_VALUE', 405)]: 0,
   [key('BINARY_VALUE', 406)]: 1,

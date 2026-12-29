@@ -90,6 +90,9 @@ function defaultSensorValues(): Array<{ type: number; instance: number; value: n
     { type: OBJ.ANALOG_VALUE, instance: 194, value: 0.5 }, // heater power (kW)
     { type: OBJ.BINARY_VALUE, instance: 445, value: 1 }, // heating coil on
 
+    // Rotor speed percentage is separate from heater power and efficiency.
+    { type: OBJ.ANALOG_OUTPUT, instance: 0, value: 6.25 },
+
     // Fan
     { type: OBJ.ANALOG_INPUT, instance: 5, value: 1200 }, // supply RPM
     { type: OBJ.ANALOG_INPUT, instance: 12, value: 1180 }, // extract RPM
@@ -130,6 +133,7 @@ function defaultSensorValues(): Array<{ type: number; instance: number; value: n
     { type: OBJ.POSITIVE_INTEGER_VALUE, instance: 270, value: 10 }, // fireplace runtime
     { type: OBJ.POSITIVE_INTEGER_VALUE, instance: 293, value: 10 }, // rapid/high runtime
     { type: OBJ.BINARY_VALUE, instance: 15, value: 0 }, // rapid active
+    { type: OBJ.MULTI_STATE_VALUE, instance: 360, value: 1 }, // fireplace trigger
     { type: OBJ.BINARY_VALUE, instance: 400, value: 0 }, // fireplace state
     { type: OBJ.ANALOG_VALUE, instance: 2005, value: 0 }, // remaining temp vent
     { type: OBJ.ANALOG_VALUE, instance: 2031, value: 0 }, // rapid remaining
@@ -424,6 +428,40 @@ describe('Cloud transport – UnitRegistry integration', () => {
     expect(mock.capabilityValues['measure_power']).toBe(500);
   });
 
+  it.each([0, 6.25, 100])('reports heat exchanger speed %s as a percentage via cloud', async (speed) => {
+    const sensorValues = defaultSensorValues();
+    sensorValues.find((entry) => entry.type === OBJ.ANALOG_OUTPUT && entry.instance === 0)!.value = speed;
+    mockClient = makeMockCloudClient({ sensorValues });
+    registry.registerCloud(UNIT_ID, mock.device, { plantId: PLANT_ID, client: mockClient });
+    await sleep(50);
+
+    expect(mock.capabilityValues['measure_heat_exchanger_percent']).toBe(speed);
+    const paths = mockClient.readDatapoints.getCalls().flatMap((call) => call.args[1]);
+    expect(paths).toContain(bacnetObjectToCloudPath(OBJ.ANALOG_OUTPUT, 0));
+    expect(mockClient.writeDatapoint.called).toBe(false);
+  });
+
+  it.each([
+    { paths: [bacnetObjectToCloudPath(OBJ.ANALOG_OUTPUT, 0)] },
+    { paths: [bacnetObjectToCloudPath(OBJ.ANALOG_OUTPUT, 0), bacnetObjectToCloudPath(OBJ.ANALOG_INPUT, 5)] },
+  ])('continues cloud polling without inventing rotor speed with unsupported paths $paths', async ({ paths }) => {
+    mockClient = makeMockCloudClient({
+      sensorValues: defaultSensorValues().filter((entry) => (
+        entry.type !== OBJ.ANALOG_OUTPUT || entry.instance !== 0
+      )),
+      unsupportedReadPaths: paths,
+    });
+    registry.registerCloud(UNIT_ID, mock.device, { plantId: PLANT_ID, client: mockClient });
+    await sleep(100);
+
+    const unit = (registry as any).units.get(UNIT_ID);
+    expect(paths.every((path) => unit.unsupportedCloudPollPaths.has(path))).toBe(true);
+    expect(unit.consecutiveFailures).toBe(0);
+    expect(mock.capabilityValues['measure_heat_exchanger_percent']).toBe(undefined);
+    expect(mock.capabilityValues.measure_temperature).toBe(21.5);
+    expect(mock.device.setUnavailable.called).toBe(false);
+  });
+
   it('writes temperature setpoint via cloud', async () => {
     registry.registerCloud(UNIT_ID, mock.device, {
       plantId: PLANT_ID,
@@ -647,7 +685,184 @@ describe('Cloud transport – UnitRegistry integration', () => {
     expect(resetTempVentCall).toBe(undefined);
   });
 
-  it('cancels temporary high before writing home mode via cloud', async () => {
+  it('sets High without toggling Fireplace after it has already ended', async () => {
+    const sensorValues = defaultSensorValues();
+    const active = sensorValues.find(({ type, instance }) => type === OBJ.BINARY_VALUE && instance === 400)!;
+    const mode = sensorValues.find(({ type, instance }) => type === OBJ.MULTI_STATE_VALUE && instance === 361)!;
+    active.value = 1;
+    mode.value = 6;
+    mockClient = makeMockCloudClient({ sensorValues });
+    registry.registerCloud(UNIT_ID, mock.device, { plantId: PLANT_ID, client: mockClient });
+    await sleep(50);
+
+    active.value = 0;
+    // The operation mode can still say Fireplace briefly after the active flag clears.
+    await registry.setFanMode(UNIT_ID, 'high');
+
+    expect(mockClient.writeDatapoint.calledWith(PLANT_ID, bacnetObjectToCloudPath(19, 360))).toBe(false);
+    expect(mockClient.writeDatapoint.calledWith(PLANT_ID, bacnetObjectToCloudPath(19, 42), 4)).toBe(true);
+  });
+
+  it.each([
+    ['trigger', OBJ.MULTI_STATE_VALUE, 360],
+    ['active flag', OBJ.BINARY_VALUE, 400],
+  ])('cancels active Fireplace when the cloud omits the %s', async (_point, type, instance) => {
+    const sensorValues = defaultSensorValues();
+    const active = sensorValues.find((entry) => entry.type === OBJ.BINARY_VALUE && entry.instance === 400)!;
+    const mode = sensorValues.find((entry) => entry.type === OBJ.MULTI_STATE_VALUE && entry.instance === 361)!;
+    active.value = 1;
+    mode.value = 6;
+    mockClient = makeMockCloudClient({
+      sensorValues,
+      unsupportedReadPaths: [bacnetObjectToCloudPath(type, instance)],
+    });
+    registry.registerCloud(UNIT_ID, mock.device, { plantId: PLANT_ID, client: mockClient });
+
+    await registry.setFanMode(UNIT_ID, 'home');
+
+    const triggerPath = bacnetObjectToCloudPath(19, 360);
+    const triggerWrites = mockClient.writeDatapoint.getCalls().filter(({ args }) => args[1] === triggerPath);
+    expect(triggerWrites.map(({ args }) => args[2])).toEqual([2]);
+    expect(mockClient.writeDatapoint.calledWith(PLANT_ID, bacnetObjectToCloudPath(19, 42), 3)).toBe(true);
+  });
+
+  it('keeps High and Stop available when fireplace activity cannot be read', async () => {
+    const triggerPath = bacnetObjectToCloudPath(19, 360);
+    mockClient = makeMockCloudClient({
+      unsupportedReadPaths: [
+        triggerPath,
+        bacnetObjectToCloudPath(5, 400),
+        bacnetObjectToCloudPath(19, 361),
+      ],
+    });
+    registry.registerCloud(UNIT_ID, mock.device, { plantId: PLANT_ID, client: mockClient });
+
+    await registry.setFanMode(UNIT_ID, 'high');
+    await registry.stopVentilation(UNIT_ID);
+    await expect(registry.setFanMode(UNIT_ID, 'fireplace')).rejects.toThrow('Could not confirm fireplace state');
+
+    const ventModePath = bacnetObjectToCloudPath(19, 42);
+    expect(mockClient.writeDatapoint.calledWith(PLANT_ID, ventModePath, 4)).toBe(true);
+    expect(mockClient.writeDatapoint.calledWith(PLANT_ID, ventModePath, 1)).toBe(true);
+    expect(mockClient.writeDatapoint.calledWith(PLANT_ID, triggerPath)).toBe(false);
+  });
+
+  it('waits for a pending Fireplace trigger before handling an overlapping cloud request', async () => {
+    const sensorValues = defaultSensorValues();
+    const trigger = sensorValues.find(({ type, instance }) => type === OBJ.MULTI_STATE_VALUE && instance === 360)!;
+    const active = sensorValues.find(({ type, instance }) => type === OBJ.BINARY_VALUE && instance === 400)!;
+    const mode = sensorValues.find(({ type, instance }) => type === OBJ.MULTI_STATE_VALUE && instance === 361)!;
+    const triggerPath = bacnetObjectToCloudPath(19, 360);
+    mockClient = makeMockCloudClient({ sensorValues });
+    mockClient.readDatapoints.callsFake(async (plantId: string, paths: string[]) => {
+      const response = buildCloudSensorResponse(plantId, sensorValues);
+      if (trigger.value === 2 && paths.length === 4 && paths.includes(triggerPath)) {
+        // The first command has returned, but the controller is still processing the trigger.
+        // The next read observes the completed transition.
+        trigger.value = 1;
+        active.value = 1;
+        mode.value = 6;
+      }
+      return response;
+    });
+    registry.registerCloud(UNIT_ID, mock.device, { plantId: PLANT_ID, client: mockClient });
+    await sleep(50);
+
+    await Promise.all([
+      registry.setFanMode(UNIT_ID, 'fireplace'),
+      registry.setFanMode(UNIT_ID, 'fireplace'),
+    ]);
+
+    const triggerWrites = mockClient.writeDatapoint.getCalls().filter(({ args }) => args[1] === triggerPath);
+    expect(triggerWrites.map(({ args }) => args[2])).toEqual([2]);
+    expect(active.value).toBe(1);
+  });
+
+  it('rechecks an omitted cloud trigger before cancelling Fireplace', async () => {
+    const sensorValues = defaultSensorValues();
+    const trigger = sensorValues.find(({ type, instance }) => type === OBJ.MULTI_STATE_VALUE && instance === 360)!;
+    sensorValues.find(({ type, instance }) => type === OBJ.BINARY_VALUE && instance === 400)!.value = 1;
+    trigger.value = 2;
+    const triggerPath = bacnetObjectToCloudPath(19, 360);
+    let triggerReads = 0;
+    mockClient = makeMockCloudClient({ sensorValues });
+    mockClient.readDatapoints.callsFake(async (plantId: string, paths: string[]) => {
+      const response = buildCloudSensorResponse(plantId, sensorValues);
+      if (paths.length === 4 && paths.includes(triggerPath) && ++triggerReads === 2) {
+        delete response[`${plantId}${triggerPath}`];
+        trigger.value = 1;
+      }
+      return response;
+    });
+    registry.registerCloud(UNIT_ID, mock.device, { plantId: PLANT_ID, client: mockClient });
+
+    await registry.setFanMode(UNIT_ID, 'home');
+
+    expect(triggerReads).toBe(3);
+    const triggerWrites = mockClient.writeDatapoint.getCalls().filter(({ args }) => args[1] === triggerPath);
+    expect(triggerWrites.map(({ args }) => args[2])).toEqual([2]);
+  });
+
+  it.each(['home', 'fireplace'])('only resets a pending trigger when its read-back is missing for %s', async (mode) => {
+    const sensorValues = defaultSensorValues();
+    sensorValues.find(({ type, instance }) => type === OBJ.MULTI_STATE_VALUE && instance === 360)!.value = 2;
+    const triggerPath = bacnetObjectToCloudPath(19, 360);
+    let triggerReads = 0;
+    mockClient = makeMockCloudClient({ sensorValues });
+    mockClient.readDatapoints.callsFake(async (plantId: string, paths: string[]) => {
+      const response = buildCloudSensorResponse(plantId, sensorValues);
+      if (paths.length === 4 && paths.includes(triggerPath) && ++triggerReads > 1) {
+        delete response[`${plantId}${triggerPath}`];
+      }
+      return response;
+    });
+    registry.registerCloud(UNIT_ID, mock.device, { plantId: PLANT_ID, client: mockClient });
+
+    const result = registry.setFanMode(UNIT_ID, mode);
+    if (mode === 'fireplace') {
+      await expect(result).rejects.toThrow('Could not clear the fireplace trigger');
+    } else {
+      await result;
+      expect(mockClient.writeDatapoint.calledWith(PLANT_ID, bacnetObjectToCloudPath(19, 42), 3)).toBe(true);
+    }
+    const triggerWrites = mockClient.writeDatapoint.getCalls().filter(({ args }) => args[1] === triggerPath);
+    expect(triggerWrites.map(({ args }) => args[2])).toEqual([1]);
+  }, 10000);
+
+  it('clears a stuck cloud trigger before writing the Fireplace runtime and starting it', async () => {
+    const sensorValues = defaultSensorValues();
+    sensorValues.find(({ type, instance }) => type === OBJ.MULTI_STATE_VALUE && instance === 360)!.value = 2;
+    mockClient = makeMockCloudClient({ sensorValues });
+    registry.registerCloud(UNIT_ID, mock.device, { plantId: PLANT_ID, client: mockClient });
+
+    await registry.setFanMode(UNIT_ID, 'fireplace');
+
+    const triggerPath = bacnetObjectToCloudPath(19, 360);
+    const runtimePath = bacnetObjectToCloudPath(48, 270);
+    const writes = mockClient.writeDatapoint.getCalls()
+      .filter(({ args }) => args[1] === triggerPath || args[1] === runtimePath);
+    expect(writes.map(({ args }) => args.slice(1))).toEqual([
+      [triggerPath, 1],
+      [runtimePath, 10],
+      [triggerPath, 2],
+    ]);
+  });
+
+  it('requires read-back of a cleared cloud trigger before starting Fireplace', async () => {
+    const sensorValues = defaultSensorValues();
+    const trigger = sensorValues.find(({ type, instance }) => type === OBJ.MULTI_STATE_VALUE && instance === 360)!;
+    const triggerPath = bacnetObjectToCloudPath(19, 360);
+    trigger.value = 2;
+    mockClient = makeMockCloudClient({ sensorValues });
+    mockClient.writeDatapoint.withArgs(PLANT_ID, triggerPath, 1).resolves(true);
+    registry.registerCloud(UNIT_ID, mock.device, { plantId: PLANT_ID, client: mockClient });
+
+    await expect(registry.setFanMode(UNIT_ID, 'fireplace')).rejects.toThrow('Could not clear the fireplace trigger');
+
+    expect(mockClient.writeDatapoint.getCalls().map(({ args }) => args.slice(1))).toEqual([[triggerPath, 1]]);
+  }, 10000);
+
+  it('cancels temporary high before writing home mode after a transient cloud read failure', async () => {
     const sensorValues = defaultSensorValues().map((entry) => ({ ...entry }));
     const ventilationMode = sensorValues.find((entry) => entry.type === OBJ.MULTI_STATE_VALUE && entry.instance === 42);
     const operationMode = sensorValues.find((entry) => entry.type === OBJ.MULTI_STATE_VALUE && entry.instance === 361);
@@ -669,6 +884,10 @@ describe('Cloud transport – UnitRegistry integration', () => {
     });
     await sleep(50);
 
+    const triggerPath = bacnetObjectToCloudPath(19, 360);
+    mockClient.readDatapoints.withArgs(PLANT_ID, sinon.match(
+      (paths: string[]) => paths.length === 4 && paths.includes(triggerPath),
+    )).onFirstCall().rejects(new Error('Temporary network error'));
     await registry.setFanMode(UNIT_ID, 'home');
 
     const calls = mockClient.writeDatapoint.getCalls();
@@ -689,6 +908,22 @@ describe('Cloud transport – UnitRegistry integration', () => {
     expect(rapidTriggerCall).not.toBe(undefined);
     expect(fireplaceTriggerCall).toBe(undefined);
     expect(resetTempVentCall).toBe(undefined);
+  });
+
+  it('does not start Fireplace when a previously active temporary High cannot be checked', async () => {
+    const sensorValues = defaultSensorValues();
+    sensorValues.find(({ type, instance }) => type === OBJ.BINARY_VALUE && instance === 15)!.value = 1;
+    mockClient = makeMockCloudClient({ sensorValues });
+    registry.registerCloud(UNIT_ID, mock.device, { plantId: PLANT_ID, client: mockClient });
+    await sleep(50);
+
+    const response = buildCloudSensorResponse(PLANT_ID, sensorValues);
+    delete response[`${PLANT_ID}${bacnetObjectToCloudPath(5, 15)}`];
+    delete response[`${PLANT_ID}${bacnetObjectToCloudPath(19, 361)}`];
+    mockClient.readDatapoints.resolves(response);
+    await expect(registry.setFanMode(UNIT_ID, 'fireplace')).rejects.toThrow('Could not confirm temporary High state');
+
+    expect(mockClient.writeDatapoint.called).toBe(false);
   });
 
   it('writes fan mode fireplace via cloud', async () => {
@@ -783,14 +1018,14 @@ describe('Cloud transport – UnitRegistry integration', () => {
     expect(value).toBe(0);
   });
 
-  it('sets fan profile mode via cloud', async () => {
+  it('sets Home below the captured limits and Away values via cloud', async () => {
     registry.registerCloud(UNIT_ID, mock.device, {
       plantId: PLANT_ID,
       client: mockClient,
     });
     await sleep(50);
 
-    await registry.setFanProfileMode(UNIT_ID, 'home', 70, 69);
+    await registry.setFanProfileMode(UNIT_ID, 'home', 40, 35);
 
     // Should have written supply and exhaust
     expect(mockClient.writeDatapoint.callCount).to.be.greaterThanOrEqual(2);
@@ -798,9 +1033,107 @@ describe('Cloud transport – UnitRegistry integration', () => {
     const exhaustCall = mockClient.writeDatapoint.getCall(1);
     // home supply = AV:1836, home exhaust = AV:1841
     expect(supplyCall.args[1]).toBe(bacnetObjectToCloudPath(2, 1836));
-    expect(supplyCall.args[2]).toBe(70);
+    expect(supplyCall.args[2]).toBe(40);
     expect(exhaustCall.args[1]).toBe(bacnetObjectToCloudPath(2, 1841));
-    expect(exhaustCall.args[2]).toBe(69);
+    expect(exhaustCall.args[2]).toBe(35);
+  });
+
+  it('lowers Away before Home when both cloud fan profiles change together', async () => {
+    registry.registerCloud(UNIT_ID, mock.device, { plantId: PLANT_ID, client: mockClient });
+    await sleep(50);
+
+    await registry.setFanProfileModes(UNIT_ID, [
+      { mode: 'home', supply: 40, exhaust: 44 },
+      { mode: 'away', supply: 30, exhaust: 35 },
+    ]);
+
+    const writes = mockClient.writeDatapoint.getCalls().map((call) => [
+      cloudPathToBacnetObject(call.args[1]).instance, call.args[2],
+    ]);
+    expect(writes).toEqual([[1837, 30], [1842, 35], [1836, 40], [1841, 44]]);
+    expect(mock.getSetting('fan_profile_away_supply')).toBe(30);
+    expect(mock.getSetting('fan_profile_away_exhaust')).toBe(35);
+    expect(mock.getSetting('fan_profile_home_supply')).toBe(40);
+    expect(mock.getSetting('fan_profile_home_exhaust')).toBe(44);
+  });
+
+  it('raises Home before Away when both cloud fan profiles change together', async () => {
+    registry.registerCloud(UNIT_ID, mock.device, { plantId: PLANT_ID, client: mockClient });
+    await sleep(50);
+
+    await registry.setFanProfileModes(UNIT_ID, [
+      { mode: 'away', supply: 85, exhaust: 90 },
+      { mode: 'home', supply: 90, exhaust: 95 },
+    ]);
+
+    const writes = mockClient.writeDatapoint.getCalls().map((call) => [
+      cloudPathToBacnetObject(call.args[1]).instance, call.args[2],
+    ]);
+    expect(writes).toEqual([[1836, 90], [1841, 95], [1837, 85], [1842, 90]]);
+    expect(mock.getSetting('fan_profile_home_supply')).toBe(90);
+    expect(mock.getSetting('fan_profile_home_exhaust')).toBe(95);
+    expect(mock.getSetting('fan_profile_away_supply')).toBe(85);
+    expect(mock.getSetting('fan_profile_away_exhaust')).toBe(90);
+  });
+
+  it('reports the cloud rejection and stops after the first forbidden fan profile write', async () => {
+    mockClient.writeDatapoint.rejects(new HttpError(403, 'Forbidden'));
+    registry.registerCloud(UNIT_ID, mock.device, { plantId: PLANT_ID, client: mockClient });
+    await sleep(50);
+
+    await expect(registry.setFanProfileMode(UNIT_ID, 'home', 44, 40)).rejects.toThrow(
+      'Flexit cloud rejected the Home fan settings (HTTP 403: Forbidden).',
+    );
+    expect(mockClient.writeDatapoint.callCount).toBe(1);
+    expect(mock.getSetting('fan_profile_home_supply')).toBe(80);
+    expect(mock.getSetting('fan_profile_home_exhaust')).toBe(79);
+  });
+
+  it('distinguishes a failed confirmation read from a rejected cloud fan profile write', async () => {
+    mockClient.writeDatapoint.resolves(true);
+    const values = buildCloudSensorResponse(PLANT_ID, defaultSensorValues());
+    mockClient.readDatapoints.callsFake(async () => {
+      if (mockClient.writeDatapoint.callCount >= 2) throw new HttpError(403, 'Forbidden');
+      return values;
+    });
+    registry.registerCloud(UNIT_ID, mock.device, { plantId: PLANT_ID, client: mockClient });
+    await sleep(50);
+    const unit = (registry as any).units.get(UNIT_ID);
+    // Matching pre-write cache must not substitute for a fresh confirmation.
+    unit.probeValues.set('2:1836', 44);
+    unit.probeValues.set('2:1841', 40);
+
+    await expect(registry.setFanProfileMode(UNIT_ID, 'home', 44, 40)).rejects.toThrow(
+      'The Home fan settings were sent, but could not be confirmed (HTTP 403: Forbidden).',
+    );
+    expect(mockClient.writeDatapoint.callCount).toBe(2);
+    expect(mock.getSetting('fan_profile_home_supply')).toBe(80);
+    expect(mock.getSetting('fan_profile_home_exhaust')).toBe(79);
+  });
+
+  it('does not report success when cloud acknowledges a fan profile without applying it', async () => {
+    mockClient.writeDatapoint.resolves(true);
+    registry.registerCloud(UNIT_ID, mock.device, { plantId: PLANT_ID, client: mockClient });
+    await sleep(50);
+
+    await expect(registry.setFanProfileMode(UNIT_ID, 'home', 44, 40)).rejects.toThrow(
+      'Current: supply 80%; exhaust 79%.',
+    );
+    expect(mock.getSetting('fan_profile_home_supply')).toBe(80);
+    expect(mock.getSetting('fan_profile_home_exhaust')).toBe(79);
+  });
+
+  it('syncs lower Home setpoints observed through cloud polling', async () => {
+    const sensorValues = defaultSensorValues();
+    sensorValues.find((entry) => entry.type === OBJ.ANALOG_VALUE && entry.instance === 1836)!.value = 40;
+    sensorValues.find((entry) => entry.type === OBJ.ANALOG_VALUE && entry.instance === 1841)!.value = 35;
+    mockClient = makeMockCloudClient({ sensorValues });
+    registry.registerCloud(UNIT_ID, mock.device, { plantId: PLANT_ID, client: mockClient });
+    await sleep(50);
+
+    expect(mock.getSetting('fan_profile_home_supply')).toBe(40);
+    expect(mock.getSetting('fan_profile_home_exhaust')).toBe(35);
+    expect(mock.capabilityValues.measure_fan_setpoint_percent).toBe(40);
   });
 
   it('sets heating coil via cloud', async () => {

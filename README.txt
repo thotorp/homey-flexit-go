@@ -1,15 +1,9 @@
-This app integrates Flexit Nordic ventilation units with Homey Pro. It supports two connection methods:
+Control your Flexit Nordic ventilation unit from Homey Pro. The app works with Nordic S2, S3, S4, CL2, CL3, CL4 and KS3 units.
 
-Local (BACnet): Discovers units on the local network via BACnet/IP. Homey Pro and the Flexit unit must be on the same network. No cloud account required.
+Connect over your home network or through the Flexit cloud. On your home network, Homey finds the unit when you add it, as long as both are on the same network, and no account is needed. Through the cloud, sign in with your Flexit GO account. Both work the same way, except that Cooker Hood can only be started from the cooker hood switch when you connect through the cloud.
 
-Cloud: Connects via the Flexit cloud using your Flexit GO account credentials. Works from any network — no local network access needed.
+Switch between Home, Away, High, Fireplace and Cooker Hood, or run High or Fireplace for a set time. Set the supply air temperature for Home and Away and the fan speeds for each mode, and turn the electric heater on or off. Free cooling and de-icing can be adjusted in the device settings.
 
-Both drivers provide the same capabilities: set supply air target temperature, change ventilation mode (Away, Home, High, Fireplace, Cooker Hood), toggle electric heater, and view temperatures, humidity, fan data, heater power, and filter status.
+Homey shows temperatures, humidity, fan speeds, heater power and filter life. Reset the filter timer from the device after changing the filters.
 
-Flows can also stop the unit entirely with the "Stop ventilation" action, and react to the unit being stopped. Stopping is not a fire safety function: to shut ventilation down on a smoke alarm, connect the alarm to the unit's own smoke detector input instead.
-
-Free cooling can be turned on or off from flows with the "Turn free cooling on" and "Turn free cooling off" actions, for example to allow it in summer only. The unit still decides when free cooling actually runs, based on its extract temperature setpoint and outdoor temperature limit in the device settings. Both of those can also be changed from flows with the "Set free cooling extract air setpoint" and "Set free cooling outdoor temperature limit" actions.
-
-The device settings also let you adjust the temperature differences that start and stop free cooling and the unit's de-icing settings, and the "De-icing active" indicator shows in Insights when the heat exchanger is being de-iced.
-
-The device also shows heat recovery efficiency, heating coil output and demand, the current supply air target, filter life and active alarms. Supplementary heating and outdoor temperature compensation can be adjusted in the device settings, which also list the operating hours, and flow cards cover alarms, de-icing, heating, filter life and more.
+Flows can change the mode, temperature, fan speeds and heater, turn free cooling on or off and stop the unit. The Ventilation Modes widget shows the current mode on your dashboard.

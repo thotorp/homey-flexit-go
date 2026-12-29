@@ -111,6 +111,18 @@ describe('UnitRegistry', () => {
   let getBacnetClientStub: sinon.SinonStub;
   let discoverStub: sinon.SinonStub;
 
+  function stubTemporaryVentilation(mode: 'home' | 'fireplace' | 'temporaryHigh') {
+    const operationMode = { home: 3, fireplace: 6, temporaryHigh: 7 }[mode];
+    mockClient.readPropertyMultiple.yields(null, {
+      values: [
+        makeReadObject(19, 360, 1),
+        makeReadObject(19, 361, operationMode),
+        makeReadObject(5, 400, Number(mode === 'fireplace')),
+        makeReadObject(5, 15, Number(mode === 'temporaryHigh')),
+      ],
+    });
+  }
+
   beforeEach(async () => {
     vi.resetModules();
     unitRegistryMocks.setBacnetLogger.mockReset();
@@ -752,8 +764,8 @@ describe('UnitRegistry', () => {
       if (requestedObjects === '2:1836,2:1841') {
         cb(null, {
           values: [
-            makeReadObject(BACNET_ENUMS.ObjectType.ANALOG_VALUE, 1836, 70),
-            makeReadObject(BACNET_ENUMS.ObjectType.ANALOG_VALUE, 1841, 60),
+            makeReadObject(BACNET_ENUMS.ObjectType.ANALOG_VALUE, 1836, 40),
+            makeReadObject(BACNET_ENUMS.ObjectType.ANALOG_VALUE, 1841, 35),
           ],
         });
         return;
@@ -762,7 +774,7 @@ describe('UnitRegistry', () => {
     });
 
     registry.register('test_unit', mockDevice);
-    await registry.setFanProfileMode('test_unit', 'home', 70, 60);
+    await registry.setFanProfileMode('test_unit', 'home', 40, 35);
 
     const calls = mockClient.writeProperty.getCalls().map((call: any) => call.args);
     const callsByObject = new Map<string, any[]>(calls.map((args: any) => [JSON.stringify(args[1]), args]));
@@ -775,10 +787,10 @@ describe('UnitRegistry', () => {
     if (!homeSupply || !homeExhaust) throw new Error('Expected writes for home fan profile');
 
     expect(homeSupply[3][0].type).to.equal(BACNET_ENUMS.ApplicationTags.REAL);
-    expect(homeSupply[3][0].value).to.equal(70);
+    expect(homeSupply[3][0].value).to.equal(40);
     expect(homeSupply[4].priority).to.equal(16);
     expect(homeExhaust[3][0].type).to.equal(BACNET_ENUMS.ApplicationTags.REAL);
-    expect(homeExhaust[3][0].value).to.equal(60);
+    expect(homeExhaust[3][0].value).to.equal(35);
     expect(homeExhaust[4].priority).to.equal(16);
 
     const verificationRead = mockClient.readPropertyMultiple.getCalls().find((call: any) => {
@@ -792,25 +804,25 @@ describe('UnitRegistry', () => {
     expect(verificationRead).to.not.equal(undefined);
 
     const settingsUpdate = mockDevice.setSettings.getCalls().find((call: any) => (
-      call.args[0]?.fan_profile_home_supply === 70
-      && call.args[0]?.fan_profile_home_exhaust === 60
+      call.args[0]?.fan_profile_home_supply === 40
+      && call.args[0]?.fan_profile_home_exhaust === 35
     ));
     expect(settingsUpdate).to.not.equal(undefined);
   });
 
-  it('rejects fan profile values outside mode-specific ranges', async () => {
+  it('rejects fan profile values outside static percentage limits', async () => {
     const mockDevice = makeMockDevice();
     registry.register('test_unit', mockDevice);
 
     let thrown: Error | null = null;
     try {
-      await registry.setFanProfileMode('test_unit', 'high', 70, 90);
+      await registry.setFanProfileMode('test_unit', 'high', 29, 90);
     } catch (error) {
       thrown = error as Error;
     }
 
     expect(thrown).to.not.equal(null);
-    expect(thrown?.message).to.equal('high supply fan profile must be between 80 and 100 percent');
+    expect(thrown?.message).to.equal('high supply fan profile must be between 30 and 100 percent');
     expect(mockClient.writeProperty.called).to.equal(false);
   });
 
@@ -1258,9 +1270,7 @@ describe('UnitRegistry', () => {
     const unit = (registry as any).units.get('test_unit');
     unit.probeValues.set('5:50', 1); // comfort_button home
     unit.probeValues.set('19:42', 4); // ventilation_mode high
-    unit.probeValues.set('19:361', 6); // operation_mode fireplace
-    unit.probeValues.set('5:400', 1); // fireplace_active
-    unit.probeValues.set('2:2005', 8); // remaining_temp_vent_op
+    stubTemporaryVentilation('fireplace');
 
     await registry.setFanMode('test_unit', 'home');
 
@@ -1294,9 +1304,7 @@ describe('UnitRegistry', () => {
     const unit = (registry as any).units.get('test_unit');
     unit.probeValues.set('5:50', 1); // comfort_button home
     unit.probeValues.set('19:42', 4); // ventilation_mode high
-    unit.probeValues.set('19:361', 7); // operation_mode temporary high
-    unit.probeValues.set('5:15', 1); // rapid_active
-    unit.probeValues.set('2:2005', 8); // remaining_temp_vent_op
+    stubTemporaryVentilation('temporaryHigh');
 
     await registry.setFanMode('test_unit', 'home');
 
@@ -1329,6 +1337,7 @@ describe('UnitRegistry', () => {
       registry.register('test_unit', mockDevice);
       const unit = (registry as any).units.get('test_unit');
       unit.probeValues.set('48:270', 10);
+      stubTemporaryVentilation('home');
 
       await registry.setFanMode('test_unit', 'fireplace');
 
@@ -1367,8 +1376,7 @@ describe('UnitRegistry', () => {
     registry.register('test_unit', mockDevice);
 
     const unit = (registry as any).units.get('test_unit');
-    unit.probeValues.set('5:400', 1); // fireplace_active
-    unit.probeValues.set('19:361', 6); // operation_mode fireplace
+    stubTemporaryVentilation('fireplace');
     unit.expectedMode = 'away';
     unit.expectedModeAt = 1234;
     unit.lastMismatchKey = 'away->home';
@@ -1391,9 +1399,8 @@ describe('UnitRegistry', () => {
     registry.register('test_unit', mockDevice);
 
     const unit = (registry as any).units.get('test_unit');
-    unit.probeValues.set('5:400', 1); // fireplace_active
-    unit.probeValues.set('19:361', 6); // operation_mode fireplace
     unit.probeValues.set('2:2005', 9); // remaining_temp_vent_op
+    stubTemporaryVentilation('fireplace');
 
     await registry.setFanMode('test_unit', 'fireplace');
 
@@ -1454,9 +1461,7 @@ describe('UnitRegistry', () => {
     registry.register('test_unit', mockDevice);
 
     const unit = (registry as any).units.get('test_unit');
-    unit.probeValues.set('19:361', 7); // operation_mode temporary high
-    unit.probeValues.set('5:15', 1); // rapid_active
-    unit.probeValues.set('2:2005', 9); // remaining_temp_vent_op
+    stubTemporaryVentilation('temporaryHigh');
 
     await registry.setFanMode('test_unit', 'fireplace');
 
@@ -1476,10 +1481,7 @@ describe('UnitRegistry', () => {
     const mockDevice = makeMockDevice();
     registry.register('test_unit', mockDevice);
 
-    const unit = (registry as any).units.get('test_unit');
-    unit.probeValues.set('5:400', 1); // fireplace_active
-    unit.probeValues.set('19:361', 6); // operation_mode fireplace
-    unit.probeValues.set('2:2005', 8); // remaining_temp_vent_op
+    stubTemporaryVentilation('fireplace');
 
     await registry.setFanMode('test_unit', 'away');
 
