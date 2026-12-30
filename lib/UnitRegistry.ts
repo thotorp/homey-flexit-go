@@ -509,7 +509,7 @@ const DEICING_PERCENT_POINTS: Record<'rotorSpeed' | 'supplyFan' | 'exhaustFan', 
   },
 };
 const UNIT_SETTINGS_WRITE_GROUP = 'unit_settings';
-// Flexit GO "Tilleggsvarme" and "Uteluftkompensasjon", verified against a real unit.
+// Flexit GO "Tilleggsvarme" and "Uteluftkompensasjon" service menu points.
 const UNIT_NUMERIC_SETTING_INSTANCES: Record<string, number> = {
   heating_neutral_zone_home_k: 1921,
   heating_neutral_zone_away_k: 1987,
