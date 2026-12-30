@@ -1,9 +1,8 @@
 import type { ValueKind } from './manifest';
 
 /**
- * Service menu, operating hours, live reading and alarm points probed on a real Nordic unit on
- * 2026-09-12. Kept as plain data so manifest.ts can build them without an evaluation-time import
- * cycle. Values are the ones the real unit reported.
+ * Service menu, operating hours, live reading and alarm points of a Nordic unit. Kept as plain
+ * data so manifest.ts can build them without an evaluation-time import cycle. Example values.
  */
 export interface ServicePointSpec {
   key: string;
@@ -83,12 +82,12 @@ const ALARM_SPECS: ServicePointSpec[] = [
 ];
 
 export const SERVICE_POINT_SPECS: ServicePointSpec[] = [
-  reading('heat_recovery_efficiency', 2023, 'Rotating heat exchanger, efficiency', 60.27, '%'),
+  reading('heat_recovery_efficiency', 2023, 'Rotating heat exchanger, efficiency', 80.5, '%'),
   reading('supply_air_setpoint_present', 132, 'Present setpoint supply temperature', 19.5, 'degC'),
-  reading('heating_coil_request', 196, 'Heating coil heating request', 34.09, '%'),
+  reading('heating_coil_request', 196, 'Heating coil heating request', 25.5, '%'),
   reading('heating_coil_nominal_power', 190, 'Electric heater, nom. Power', 0.8, 'kW'),
   reading('fan_speed_min', 2091, 'Fan speed, min', 30, '%'),
-  reading('system_run_time_minutes', 2361, 'DevSysRunTm_Min', 153, 'min'),
+  reading('system_run_time_minutes', 2361, 'DevSysRunTm_Min', 240, 'min'),
   setting('winter_compensation', 107, 'Heating, setpoint for shift', 2, { min: -10, max: 10, units: 'K' }),
   setting('winter_compensation_start', 106, 'Heating, setpoint start value shift', -5, {
     min: -40, max: 10, units: 'degC',
@@ -102,15 +101,15 @@ export const SERVICE_POINT_SPECS: ServicePointSpec[] = [
   }),
   setting('summer_compensation_end', 75, 'Cooling, setpoint end value shift', 28, { min: 0, max: 40, units: 'degC' }),
   setting('free_cooling_start_margin', 1933, 'Free cooling, d B3-setpoint start', 2, { min: 0, max: 10, units: 'K' }),
-  reading('operating_hours_total', 1847, 'Operating hours, total time', 29232, 'h'),
+  reading('operating_hours_total', 1847, 'Operating hours, total time', 20000, 'h'),
   reading('operating_hours_stop', 1913, 'Time counter, STOP', 0, 'h'),
-  reading('operating_hours_away', 1914, 'Time counter, AWAY', 1712, 'h'),
-  reading('operating_hours_home', 1915, 'Time counter, HOME', 24168, 'h'),
-  reading('operating_hours_high', 1916, 'Time counter, HIGH', 3324, 'h'),
-  reading('operating_hours_fireplace', 1814, 'Time counter, FIRE', 36, 'h'),
+  reading('operating_hours_away', 1914, 'Time counter, AWAY', 2000, 'h'),
+  reading('operating_hours_home', 1915, 'Time counter, HOME', 16000, 'h'),
+  reading('operating_hours_high', 1916, 'Time counter, HIGH', 1900, 'h'),
+  reading('operating_hours_fireplace', 1814, 'Time counter, FIRE', 100, 'h'),
   reading('operating_hours_cooker_hood', 1820, 'Time counter, cooker hood', 0, 'h'),
-  reading('operating_hours_heat_exchanger', 1851, 'Time counter, op. time RMC', 20940, 'h'),
-  reading('operating_hours_electric_heater', 1879, 'Time counter, op. time - El. heater', 9924, 'h'),
+  reading('operating_hours_heat_exchanger', 1851, 'Time counter, op. time RMC', 14000, 'h'),
+  reading('operating_hours_electric_heater', 1879, 'Time counter, op. time - El. heater', 6000, 'h'),
   reading('alarm_code_a', 1794, 'Present A-Alarm code', 0),
   reading('alarm_code_b', 1846, 'Present B-Alarm code', 0),
   ...ALARM_SPECS,

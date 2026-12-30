@@ -1024,7 +1024,7 @@ describe('Cloud transport – UnitRegistry integration', () => {
         { type: OBJ.ANALOG_OUTPUT, instance: 0, value: 22 }, // heat exchanger speed
         { type: OBJ.ANALOG_VALUE, instance: 1921, value: 2.5 }, // heating coil neutral zone HOME
         { type: OBJ.ANALOG_VALUE, instance: 107, value: 2 }, // winter compensation
-        { type: OBJ.ANALOG_VALUE, instance: 1847, value: 29232 }, // total operating hours
+        { type: OBJ.ANALOG_VALUE, instance: 1847, value: 20000 }, // total operating hours
         { type: OBJ.BINARY_VALUE, instance: 522, value: 1 }, // air filter polluted
       ],
     });
@@ -1038,7 +1038,7 @@ describe('Cloud transport – UnitRegistry integration', () => {
     const settingsCalls = mock.setSettings.getCalls().map((call: any) => call.args[0]);
     expect(settingsCalls.some((value: any) => value?.heating_neutral_zone_home_k === 2.5)).toBe(true);
     expect(settingsCalls.some((value: any) => value?.winter_compensation_k === 2)).toBe(true);
-    expect(settingsCalls.some((value: any) => value?.runtime_total_hours === '29232 h')).toBe(true);
+    expect(settingsCalls.some((value: any) => value?.runtime_total_hours === '20000 h')).toBe(true);
     expect(settingsCalls.some((value: any) => value?.active_alarms === 'Air filter polluted (1020)')).toBe(true);
   });
 

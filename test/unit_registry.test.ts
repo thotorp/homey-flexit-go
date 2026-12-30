@@ -1974,23 +1974,23 @@ describe('UnitRegistry', () => {
 
     const unit = { unitId: 'test_unit', devices: new Set([mockDevice]) };
     (registry as any).distributeData(unit, {
-      heat_recovery_efficiency: 60.27,
-      heat_exchanger_percent: 23.1,
+      heat_recovery_efficiency: 80.5,
+      heat_exchanger_percent: 35.5,
       heating_coil_output_percent: 0,
-      heating_coil_demand_percent: 34.09,
+      heating_coil_demand_percent: 25.5,
       supply_air_setpoint_present: 19.5,
-      uptime_minutes: 153,
-      runtime_electric_heater_hours: 9924,
+      uptime_minutes: 240,
+      runtime_electric_heater_hours: 6000,
     });
 
     const expected: Array<[string, number]> = [
-      ['measure_heat_recovery_efficiency', 60.27],
-      ['measure_heat_exchanger_percent', 23.1],
+      ['measure_heat_recovery_efficiency', 80.5],
+      ['measure_heat_exchanger_percent', 35.5],
       ['measure_heating_coil_output_percent', 0],
-      ['measure_heating_coil_demand_percent', 34.09],
+      ['measure_heating_coil_demand_percent', 25.5],
       ['measure_supply_air_setpoint_present', 19.5],
-      ['measure_unit_uptime', 153],
-      ['measure_heating_coil_hours', 9924],
+      ['measure_unit_uptime', 240],
+      ['measure_heating_coil_hours', 6000],
     ];
     for (const [capability, value] of expected) {
       expect(mockDevice.setCapabilityValue.calledWith(capability, value), capability).to.equal(true);
@@ -2171,7 +2171,7 @@ describe('UnitRegistry', () => {
     mockClient.readPropertyMultiple.callsFake((_ip: string, request: any[], cb: any) => {
       const objects = request.map((entry) => `${entry.objectId.type}:${entry.objectId.instance}`);
       if (objects.includes('2:1847')) {
-        cb(null, { values: [makeReadObject(2, 1847, 29232), makeReadObject(2, 107, 2)] });
+        cb(null, { values: [makeReadObject(2, 1847, 20000), makeReadObject(2, 107, 2)] });
         return;
       }
       if (objects.length === 1 && objects[0] === '2:107') {
@@ -2184,7 +2184,7 @@ describe('UnitRegistry', () => {
     registry.register('test_unit', mockDevice);
     // The first poll runs before the device is attached; the next poll distributes the cached slow values.
     (registry as any).pollUnit('test_unit');
-    expect(mockDevice.settings.runtime_total_hours).to.equal('29232 h');
+    expect(mockDevice.settings.runtime_total_hours).to.equal('20000 h');
     expect(mockDevice.settings.winter_compensation_k).to.equal(2);
 
     await registry.setUnitNumericSetting('test_unit', 'winter_compensation_k', 1.5);

@@ -351,7 +351,7 @@ export const SUPPORTED_POINTS: SupportedPoint[] = [
       requiresPriority13: true,
     },
   ),
-  // Free cooling dT thresholds and de-icing, as read from a real unit.
+  // Free cooling dT thresholds and de-icing.
   // Written two lines per point to stay within the file length limit.
   point('free_cooling_dt_start', 'ANALOG_VALUE', 1936, 'real', 'RW', 'observed',
     'Free cooling, dT B3-B4 start', { min: 0, max: 10, units: 'K', requiresPriority13: true }),

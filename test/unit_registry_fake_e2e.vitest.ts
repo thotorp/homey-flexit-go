@@ -937,10 +937,10 @@ describe('UnitRegistry fake-unit e2e', { timeout: 10000 }, () => {
     const lastValue = (capability: string) => device.setCapabilityValue.getCalls()
       .filter((call: any) => call.args[0] === capability)
       .pop()?.args[1];
-    expect(lastValue('measure_heat_recovery_efficiency')).toBeCloseTo(60.27, 1);
-    expect(lastValue('measure_heating_coil_demand_percent')).toBeCloseTo(34.09, 1);
+    expect(lastValue('measure_heat_recovery_efficiency')).toBeCloseTo(80.5, 1);
+    expect(lastValue('measure_heating_coil_demand_percent')).toBeCloseTo(25.5, 1);
     expect(lastValue('measure_supply_air_setpoint_present')).toBeCloseTo(19.5, 1);
-    expect(lastValue('measure_unit_uptime')).toBe(153);
+    expect(lastValue('measure_unit_uptime')).toBe(240);
     expect(typeof lastValue('measure_heat_exchanger_percent')).toBe('number');
     expect(typeof lastValue('measure_heating_coil_output_percent')).toBe('number');
   });
@@ -951,11 +951,11 @@ describe('UnitRegistry fake-unit e2e', { timeout: 10000 }, () => {
 
     await waitFor(() => {
       (registry as any).pollUnit('test_unit');
-      return device.getSetting('runtime_total_hours') === '29232 h';
+      return device.getSetting('runtime_total_hours') === '20000 h';
     });
 
-    expect(device.getSetting('runtime_electric_heater_hours')).toBe('9924 h');
-    expect(device.getSetting('runtime_home_hours')).toBe('24168 h');
+    expect(device.getSetting('runtime_electric_heater_hours')).toBe('6000 h');
+    expect(device.getSetting('runtime_home_hours')).toBe('16000 h');
     expect(device.getSetting('minimum_fan_speed')).toBe('30 %');
     expect(device.getSetting('heating_coil_nominal_power')).toBe('0.8 kW');
     expect(device.getSetting('active_alarms')).toBe('None');
